@@ -1,3 +1,4 @@
+import { lineBounds, transformAnnotation } from '../utils/annotationGeometry';
 import { coversText, originalFontName, sourceFace } from '../utils/sourceFonts';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, MessageSquare, RotateCcw, ShieldAlert, Trash2, X } from 'lucide-react';
@@ -282,15 +283,11 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
   // Drag / Resize state
   const interactionRef = useRef<{
-    mode: 'move' | 'resize';
-    annId: string;
+    mode: 'move' | 'resize' | 'startPoint' | 'endPoint';
+    original: PdfAnnotation;
     dir?: ResizeDir;
     startClientX: number;
     startClientY: number;
-    origX: number;
-    origY: number;
-    origW: number;
-    origH: number;
     moved: boolean;
   } | null>(null);
 
@@ -426,36 +423,53 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         state.moved = true;
       }
 
-      if (state.mode === 'move') {
-        const nx = Math.max(0, Math.min(1 - state.origW, state.origX + dx));
-        const ny = Math.max(0, Math.min(1 - state.origH, state.origY + dy));
-        onUpdateAnnotation(state.annId, { x: nx, y: ny }, false);
+      if (!state.moved) return;
+      const ann = state.original;
+      if (state.mode === 'startPoint' || state.mode === 'endPoint') {
+        const pt = ann[state.mode]!;
+        const moved = {
+          x: Math.max(0, Math.min(1, pt.x + dx)),
+          y: Math.max(0, Math.min(1, pt.y + dy)),
+        };
+        const start = state.mode === 'startPoint' ? moved : ann.startPoint!;
+        const end = state.mode === 'endPoint' ? moved : ann.endPoint!;
+        if (Math.hypot(start.x - end.x, start.y - end.y) >= 0.005) {
+          onUpdateAnnotation(ann.id, lineBounds(start, end), false);
+        }
+      } else if (state.mode === 'move') {
+        const nx = Math.max(0, Math.min(1 - ann.width, ann.x + dx));
+        const ny = Math.max(0, Math.min(1 - ann.height, ann.y + dy));
+        onUpdateAnnotation(ann.id, transformAnnotation(ann, {
+          x: nx, y: ny, width: ann.width, height: ann.height,
+        }), false);
       } else if (state.mode === 'resize' && state.dir) {
-        let nx = state.origX;
-        let ny = state.origY;
-        let nw = state.origW;
-        let nh = state.origH;
+        let nx = ann.x;
+        let ny = ann.y;
+        let nw = ann.width;
+        let nh = ann.height;
         const minSize = 0.018;
 
         if (state.dir.includes('e')) {
-          nw = Math.max(minSize, Math.min(1 - nx, state.origW + dx));
+          nw = Math.max(minSize, Math.min(1 - nx, ann.width + dx));
         }
         if (state.dir.includes('s')) {
-          nh = Math.max(minSize, Math.min(1 - ny, state.origH + dy));
+          nh = Math.max(minSize, Math.min(1 - ny, ann.height + dy));
         }
         if (state.dir.includes('w')) {
-          const maxShift = state.origW - minSize;
-          const shift = Math.max(-state.origX, Math.min(maxShift, dx));
-          nx = state.origX + shift;
-          nw = state.origW - shift;
+          const maxShift = ann.width - minSize;
+          const shift = Math.max(-ann.x, Math.min(maxShift, dx));
+          nx = ann.x + shift;
+          nw = ann.width - shift;
         }
         if (state.dir.includes('n')) {
-          const maxShift = state.origH - minSize;
-          const shift = Math.max(-state.origY, Math.min(maxShift, dy));
-          ny = state.origY + shift;
-          nh = state.origH - shift;
+          const maxShift = ann.height - minSize;
+          const shift = Math.max(-ann.y, Math.min(maxShift, dy));
+          ny = ann.y + shift;
+          nh = ann.height - shift;
         }
-        onUpdateAnnotation(state.annId, { x: nx, y: ny, width: nw, height: nh }, false);
+        onUpdateAnnotation(ann.id, transformAnnotation(ann, {
+          x: nx, y: ny, width: nw, height: nh,
+        }), false);
       }
     };
 
@@ -463,16 +477,18 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       const state = interactionRef.current;
       if (state && state.moved) {
         // Commit final position to undo stack
-        onUpdateAnnotation(state.annId, {}, true);
+        onUpdateAnnotation(state.original.id, {}, true);
       }
       interactionRef.current = null;
     };
 
     window.addEventListener('pointermove', onWinMove);
     window.addEventListener('pointerup', onWinUp);
+    window.addEventListener('pointercancel', onWinUp);
     return () => {
       window.removeEventListener('pointermove', onWinMove);
       window.removeEventListener('pointerup', onWinUp);
+      window.removeEventListener('pointercancel', onWinUp);
     };
   }, [onUpdateAnnotation]);
 
@@ -817,8 +833,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             y: minY,
             width: Math.max(0.015, w),
             height: Math.max(0.015, h),
-            startPoint,
-            endPoint,
+            ...(activeTool === 'line' || activeTool === 'arrow'
+              ? lineBounds(startPoint, endPoint) : {}),
             color: defaultStyle.color,
             fillColor: defaultStyle.fillColor,
             strokeWidth: defaultStyle.strokeWidth,
@@ -850,29 +866,21 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
     interactionRef.current = {
       mode: 'move',
-      annId: ann.id,
+      original: ann,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      origX: ann.x,
-      origY: ann.y,
-      origW: ann.width,
-      origH: ann.height,
       moved: false,
     };
   };
 
-  const startResize = (e: React.PointerEvent, ann: PdfAnnotation, dir: ResizeDir) => {
+  const startResize = (e: React.PointerEvent, ann: PdfAnnotation, dir: ResizeDir | 'startPoint' | 'endPoint') => {
     e.stopPropagation();
     interactionRef.current = {
-      mode: 'resize',
-      annId: ann.id,
-      dir,
+      original: ann,
+      ...(dir === 'startPoint' || dir === 'endPoint'
+        ? { mode: dir } : { mode: 'resize' as const, dir }),
       startClientX: e.clientX,
       startClientY: e.clientY,
-      origX: ann.x,
-      origY: ann.y,
-      origW: ann.width,
-      origH: ann.height,
       moved: false,
     };
   };
@@ -977,115 +985,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         />
       ))}
 
-      {/* Layer 4: SVG Vector Freehand Ink & Line/Arrow Shapes */}
-      <svg
-        className="page-svg-layer"
-        viewBox={`0 0 ${displayWidth} ${displayHeight}`}
-        width={displayWidth}
-        height={displayHeight}
-      >
-        <defs>
-          <marker
-            id={`arrowhead-${page.id}`}
-            markerWidth="10"
-            markerHeight="7"
-            refX="9"
-            refY="3.5"
-            orient="auto"
-          >
-            <polygon points="0 0, 10 3.5, 0 7" fill="context-stroke" />
-          </marker>
-        </defs>
-
-        {annotations.map((ann) => {
-          if (ann.kind === 'draw' && ann.points && ann.points.length > 1) {
-            const pathD = ann.points
-              .map(
-                (pt, i) =>
-                  `${i === 0 ? 'M' : 'L'} ${(pt.x * displayWidth).toFixed(1)} ${(
-                    pt.y * displayHeight
-                  ).toFixed(1)}`
-              )
-              .join(' ');
-            return (
-              <path
-                key={ann.id}
-                d={pathD}
-                fill="none"
-                stroke={ann.color}
-                strokeWidth={(ann.strokeWidth || 2.4) * zoom}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                opacity={ann.opacity ?? 1}
-                style={{ pointerEvents: 'stroke', cursor: activeTool === 'eraser' ? 'pointer' : 'move' }}
-                onPointerDown={(e) => startMove(e, ann)}
-              />
-            );
-          }
-
-          if (
-            ann.kind === 'shape' &&
-            (ann.shapeKind === 'line' || ann.shapeKind === 'arrow')
-          ) {
-            const s = ann.startPoint || { x: ann.x, y: ann.y + ann.height };
-            const end = ann.endPoint || { x: ann.x + ann.width, y: ann.y };
-            return (
-              <line
-                key={ann.id}
-                x1={s.x * displayWidth}
-                y1={s.y * displayHeight}
-                x2={end.x * displayWidth}
-                y2={end.y * displayHeight}
-                stroke={ann.color}
-                strokeWidth={(ann.strokeWidth || 2.2) * zoom}
-                strokeLinecap="round"
-                opacity={ann.opacity ?? 1}
-                markerEnd={
-                  ann.shapeKind === 'arrow' ? `url(#arrowhead-${page.id})` : undefined
-                }
-                style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
-                onPointerDown={(e) => startMove(e, ann)}
-              />
-            );
-          }
-          return null;
-        })}
-
-        {/* Live freehand stroke preview */}
-        {draftPoints && draftPoints.length > 1 && (
-          <path
-            d={draftPoints
-              .map(
-                (pt, i) =>
-                  `${i === 0 ? 'M' : 'L'} ${(pt.x * displayWidth).toFixed(1)} ${(
-                    pt.y * displayHeight
-                  ).toFixed(1)}`
-              )
-              .join(' ')}
-            fill="none"
-            stroke={defaultStyle.color}
-            strokeWidth={defaultStyle.strokeWidth * zoom}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity={defaultStyle.opacity}
-          />
-        )}
-
-        {/* Live rubber-band line/arrow preview */}
-        {draftBox && (activeTool === 'line' || activeTool === 'arrow') && (
-          <line
-            x1={draftBox.startX * displayWidth}
-            y1={draftBox.startY * displayHeight}
-            x2={draftBox.curX * displayWidth}
-            y2={draftBox.curY * displayHeight}
-            stroke={defaultStyle.color}
-            strokeWidth={defaultStyle.strokeWidth * zoom}
-            strokeDasharray="4 3"
-          />
-        )}
-      </svg>
-
-      {/* Layer 5: Interactive DOM Annotations, Detected PDF Text Spans & Creation Surface */}
+      {/* Layer 4: Interactive DOM Annotations, Detected PDF Text Spans & Creation Surface */}
       <div
         className={`page-annotations-layer ${
           isAreaDragTool || activeTool === 'draw'
@@ -1097,7 +997,127 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         onPointerDown={handleSurfacePointerDown}
         onPointerMove={handleSurfacePointerMove}
         onPointerUp={handleSurfacePointerUp}
+        onPointerCancel={() => {
+          setDraftPoints(null);
+          setDraftBox(null);
+        }}
       >
+        {/* Layer 4: SVG Vector Freehand Ink & Line/Arrow Shapes */}
+        <svg
+          className={`page-svg-layer ${activeTool === 'select' || activeTool === 'eraser' ? 'interactive' : ''}`}
+          viewBox={`0 0 ${displayWidth} ${displayHeight}`}
+          width={displayWidth}
+          height={displayHeight}
+        >
+          <defs>
+            <marker
+              id={`arrowhead-${page.id}`}
+              markerWidth="10"
+              markerHeight="7"
+              refX="9"
+              refY="3.5"
+              orient="auto"
+            >
+              <polygon points="0 0, 10 3.5, 0 7" fill="context-stroke" />
+            </marker>
+          </defs>
+
+          {annotations.map((ann) => {
+            if (ann.kind === 'draw' && ann.points && ann.points.length > 1) {
+              const pathD = ann.points
+                .map(
+                  (pt, i) =>
+                    `${i === 0 ? 'M' : 'L'} ${(pt.x * displayWidth).toFixed(1)} ${(
+                      pt.y * displayHeight
+                    ).toFixed(1)}`
+                )
+                .join(' ');
+              return (
+                <g key={ann.id}>
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke={ann.color}
+                    strokeWidth={(ann.strokeWidth || 2.4) * zoom}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    opacity={ann.opacity ?? 1}
+                  />
+                  <path d={pathD} fill="none" className="vector-hit"
+                    strokeWidth={Math.max(14, (ann.strokeWidth || 2.4) * zoom)}
+                    onPointerDown={(e) => startMove(e, ann)}
+                  />
+                </g>
+              );
+            }
+
+            if (
+              ann.kind === 'shape' &&
+              (ann.shapeKind === 'line' || ann.shapeKind === 'arrow')
+            ) {
+              const s = ann.startPoint || { x: ann.x, y: ann.y + ann.height };
+              const end = ann.endPoint || { x: ann.x + ann.width, y: ann.y };
+              return (
+                <g key={ann.id}>
+                  <line
+                    x1={s.x * displayWidth}
+                    y1={s.y * displayHeight}
+                    x2={end.x * displayWidth}
+                    y2={end.y * displayHeight}
+                    stroke={ann.color}
+                    strokeWidth={(ann.strokeWidth || 2.2) * zoom}
+                    strokeLinecap="round"
+                    opacity={ann.opacity ?? 1}
+                    markerEnd={
+                      ann.shapeKind === 'arrow' ? `url(#arrowhead-${page.id})` : undefined
+                    }
+                  />
+                  <line className="vector-hit"
+                    x1={s.x * displayWidth} y1={s.y * displayHeight}
+                    x2={end.x * displayWidth} y2={end.y * displayHeight}
+                    strokeWidth={Math.max(14, (ann.strokeWidth || 2.2) * zoom)}
+                    onPointerDown={(e) => startMove(e, ann)}
+                  />
+                </g>
+              );
+            }
+            return null;
+          })}
+
+          {/* Live freehand stroke preview */}
+          {draftPoints && draftPoints.length > 1 && (
+            <path
+              d={draftPoints
+                .map(
+                  (pt, i) =>
+                    `${i === 0 ? 'M' : 'L'} ${(pt.x * displayWidth).toFixed(1)} ${(
+                      pt.y * displayHeight
+                    ).toFixed(1)}`
+                )
+                .join(' ')}
+              fill="none"
+              stroke={defaultStyle.color}
+              strokeWidth={defaultStyle.strokeWidth * zoom}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity={defaultStyle.opacity}
+            />
+          )}
+
+          {/* Live rubber-band line/arrow preview */}
+          {draftBox && (activeTool === 'line' || activeTool === 'arrow') && (
+            <line
+              x1={draftBox.startX * displayWidth}
+              y1={draftBox.startY * displayHeight}
+              x2={draftBox.curX * displayWidth}
+              y2={draftBox.curY * displayHeight}
+              stroke={defaultStyle.color}
+              strokeWidth={defaultStyle.strokeWidth * zoom}
+              strokeDasharray="4 3"
+            />
+          )}
+        </svg>
+
         {/* Native PDF Detected Text Spans (Acrobat Edit Text Mode) */}
         {nearby && renderedKey === renderKey && activeTool === 'editText' &&
           detectedSpans
@@ -1188,43 +1208,10 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
         {/* Render each Annotation Box */}
         {annotations.map((ann) => {
-          // Freehand ink & line/arrow are rendered in SVG layer (except selection delete bar)
-          if (
-            ann.kind === 'draw' ||
-            (ann.kind === 'shape' && (ann.shapeKind === 'line' || ann.shapeKind === 'arrow'))
-          ) {
-            if (selectedAnnotationId !== ann.id) return null;
-            return (
-              <div
-                key={ann.id}
-                className="ann-box selected"
-                style={{
-                  left: `${ann.x * 100}%`,
-                  top: `${ann.y * 100}%`,
-                  width: `${ann.width * 100}%`,
-                  height: `${ann.height * 100}%`,
-                  pointerEvents: 'none',
-                }}
-              >
-                <div
-                  className="ann-mini-toolbar"
-                  style={{ pointerEvents: 'auto' }}
-                  onPointerDown={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    className="ann-mini-btn danger"
-                    title="Delete"
-                    onClick={() => onDeleteAnnotation(ann.id)}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
-            );
-          }
-
           const isSelected = selectedAnnotationId === ann.id;
+          const isLine = ann.kind === 'shape' && (ann.shapeKind === 'line' || ann.shapeKind === 'arrow');
+          // Unselected vectors only respond on their strokes, not the empty space around them.
+          if ((ann.kind === 'draw' || isLine) && (!isSelected || activeTool !== 'select')) return null;
           const isEditingThisText = editingTextId === ann.id;
 
           if (ann.kind === 'text' && ann.isExistingEdit) {
@@ -1429,7 +1416,16 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
               )}
 
               {/* 8 Resize Handles when Selected */}
-              {isSelected &&
+              {isSelected && isLine && (['startPoint', 'endPoint'] as const).map(key => {
+                const pt = ann[key];
+                return pt && (
+                  <span key={key} className="resize-handle endpoint" title={key === 'startPoint' ? 'Move start' : 'Move end'}
+                    style={{ left: (pt.x - ann.x) * displayWidth, top: (pt.y - ann.y) * displayHeight }}
+                    onPointerDown={e => startResize(e, ann, key)}
+                  />
+                );
+              })}
+              {isSelected && !isLine &&
                 ann.kind !== 'sticky' &&
                 resizeDirs.map((dir) => (
                   <span

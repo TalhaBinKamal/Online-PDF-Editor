@@ -1,3 +1,4 @@
+import { transformAnnotation } from './utils/annotationGeometry';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
@@ -600,8 +601,12 @@ export function App() {
       const copy: PdfAnnotation = {
         ...target,
         id: generateId('ann'),
-        x: Math.min(0.92, target.x + 0.025),
-        y: Math.min(0.92, target.y + 0.025),
+        ...transformAnnotation(target, {
+          x: Math.max(0, Math.min(1 - target.width, target.x + 0.025)),
+          y: Math.max(0, Math.min(1 - target.height, target.y + 0.025)),
+          width: target.width,
+          height: target.height,
+        }),
         isExistingEdit: undefined,
         replacedSpanId: undefined,
         sourceText: undefined,
@@ -1814,6 +1819,46 @@ export function App() {
                   )}
 
                   <div className="topbar-divider" />
+                </>
+              )}
+
+              {activeTool === 'draw' && (
+                <button type="button" className="btn btn-secondary" onClick={() => setActiveTool('select')}>
+                  Done drawing
+                </button>
+              )}
+              {selectedAnnotation?.kind === 'shape' && (
+                <>
+                  <select className="spectrum-select" aria-label="Shape type"
+                    value={selectedAnnotation.shapeKind}
+                    onChange={e => {
+                      const shapeKind = e.target.value as PdfAnnotation['shapeKind'];
+                      const { x, y, width, height, startPoint, endPoint } = selectedAnnotation;
+                      const line = shapeKind === 'line' || shapeKind === 'arrow';
+                      applyStyleChange({
+                        shapeKind,
+                        width: line ? width : Math.max(width, Math.min(0.05, 1 - x)),
+                        height: line ? height : Math.max(height, Math.min(0.05, 1 - y)),
+                        startPoint: line ? startPoint ?? { x, y } : undefined,
+                        endPoint: line ? endPoint ?? { x: x + width, y: y + height } : undefined,
+                      });
+                    }}>
+                    <option value="rect">Rectangle</option>
+                    <option value="ellipse">Ellipse</option>
+                    <option value="line">Line</option>
+                    <option value="arrow">Arrow</option>
+                  </select>
+                  {(selectedAnnotation.shapeKind === 'rect' || selectedAnnotation.shapeKind === 'ellipse') && (
+                    <>
+                      <label className="range-inline">Fill
+                        <input type="color" className="color-picker-native"
+                          value={effectiveFill.startsWith('#') ? effectiveFill : '#ffffff'}
+                          onChange={e => applyStyleChange({ fillColor: e.target.value })} />
+                      </label>
+                      <button type="button" className="btn btn-ghost"
+                        onClick={() => applyStyleChange({ fillColor: 'transparent' })}>No fill</button>
+                    </>
+                  )}
                 </>
               )}
 
