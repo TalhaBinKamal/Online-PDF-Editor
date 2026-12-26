@@ -746,7 +746,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             strokeWidth: defaultStyle.strokeWidth,
             opacity: defaultStyle.opacity,
           },
-          false
+          true
         );
       }
       setDraftPoints(null);

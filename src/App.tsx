@@ -17,6 +17,7 @@ import {
   Maximize2,
   Minus,
   Moon,
+  MousePointer,
   PanelLeft,
   Plus,
   Printer,
@@ -1693,7 +1694,19 @@ export function App() {
                 <PanelLeft size={14} /> All tools
               </button>
 
-              <span className="tool-active-badge">{TOOL_LABELS[activeTool]}</span>
+              <button
+                type="button"
+                id="btn-select-move"
+                className={`btn ${activeTool === 'select' ? 'btn-primary' : 'btn-secondary'}`}
+                aria-pressed={activeTool === 'select'}
+                title="Select and move annotations (V)"
+                onClick={() => setActiveTool('select')}
+              >
+                <MousePointer size={14} /> Select &amp; Move
+              </button>
+              {activeTool !== 'select' && (
+                <span className="tool-active-badge">{TOOL_LABELS[activeTool]}</span>
+              )}
 
               {activeTool === 'editText' && (
                 <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -1822,9 +1835,12 @@ export function App() {
                 </>
               )}
 
-              {activeTool === 'draw' && (
-                <button type="button" className="btn btn-secondary" onClick={() => setActiveTool('select')}>
-                  Done drawing
+              {selectedAnnotation?.kind === 'draw' && (
+                <button type="button" className="btn btn-secondary" onClick={() => {
+                  setSelectedAnnotationId(null);
+                  setActiveTool('draw');
+                }}>
+                  Draw again
                 </button>
               )}
               {selectedAnnotation?.kind === 'shape' && (

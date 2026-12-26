@@ -91,20 +91,25 @@ with sync_playwright() as pw:
         drag(handle['x'] + handle['width']/2, handle['y'] + handle['height']/2, dx, dy)
 
     drag(x + 100, y + 220, 120, 60)
-    page.get_by_text('Done drawing', exact=True).click()
-    page.mouse.click(x + 50, y + 200)
+    assert page.locator('#btn-select-move').get_attribute('aria-pressed') == 'true'
+    assert first.locator('.ann-box.selected .resize-handle').count() == 8
     ink = first.locator('path.vector-hit')
     original = ink.bounding_box()
     drag(x + 160, y + 250, 50, 30)
+    assert ink.count() == 1
     assert abs(ink.bounding_box()['x'] - original['x'] - 50) < 2
     drag_handle('.resize-handle.se', 50, 30)
     assert abs(ink.evaluate("el => el.getBBox().width") - 170) < 2
     page.keyboard.press('Control+z')
     assert abs(ink.evaluate("el => el.getBBox().width") - 120) < 2
     page.keyboard.press('Control+y')
+    page.mouse.click(x + 235, y + 295)
+    assert first.locator('.ann-box.selected .resize-handle').count() == 8
+    page.get_by_text('Draw again', exact=True).click()
+    page.locator('#btn-select-move').click()
     page.locator('#tool-btn-line').click()
     drag(x + 100, y + 410, 150, 0)
-    page.mouse.click(x + 50, y + 200)
+    assert first.locator('.endpoint').count() == 2
     drag(x + 175, y + 410, 40, 30)
     line = first.locator('line.vector-hit')
     assert abs(float(line.get_attribute('x1')) - 140) < 2
@@ -115,7 +120,7 @@ with sync_playwright() as pw:
     assert first.locator('line[marker-end]').count() == 1
     page.locator('#tool-btn-rect').click()
     drag(x + 360, y + 240, 110, 80)
-    page.mouse.click(x + 50, y + 200)
+    assert first.locator('.ann-box.selected .resize-handle').count() == 8
     drag(x + 400, y + 280, 25, 25)
     drag_handle('.resize-handle.se', 30, 20)
     shape.select_option('ellipse')
