@@ -585,7 +585,12 @@ export function App() {
         id: generateId('ann'),
         x: Math.min(0.92, target.x + 0.025),
         y: Math.min(0.92, target.y + 0.025),
+        isExistingEdit: undefined,
         replacedSpanId: undefined,
+        sourceText: undefined,
+        baselineX: undefined,
+        baselineY: undefined,
+        maskColor: undefined,
       };
       setAnnotations((prev) => [...prev, copy]);
       setSelectedAnnotationId(copy.id);
@@ -882,10 +887,16 @@ export function App() {
 
   // Export Document Plain Text (.txt)
   const handleExportPlainText = useCallback(async () => {
+    const replacedIds = new Set(
+      annotations.map((a) => a.replacedSpanId).filter((v): v is string => Boolean(v))
+    );
     const chunks: string[] = [];
     for (let i = 0; i < pages.length; i++) {
       const spans = await extractPageTextSpans(pages[i], sources);
-      const pageText = spans.map((s) => s.str).join(' ');
+      const pageText = spans
+        .filter((s) => !replacedIds.has(s.id))
+        .map((s) => s.str)
+        .join(' ');
       const addedText = annotations
         .filter((a) => a.pageId === pages[i].id && a.text)
         .map((a) => a.text)
@@ -995,7 +1006,11 @@ export function App() {
     if (patch.opacity !== undefined) setOpacity(patch.opacity);
 
     if (selectedAnnotation) {
-      handleUpdateAnnotation(selectedAnnotation.id, patch, true);
+      const cleanPatch =
+        selectedAnnotation.isExistingEdit && patch.fillColor !== undefined
+          ? { ...patch, fillColor: 'transparent' }
+          : patch;
+      handleUpdateAnnotation(selectedAnnotation.id, cleanPatch, true);
     }
   };
 
@@ -1769,15 +1784,17 @@ export function App() {
                     <AlignRight size={14} />
                   </button>
 
-                  <select
-                    className="spectrum-select"
-                    value={effectiveFill === '#ffffff' ? '#ffffff' : 'transparent'}
-                    onChange={(e) => applyStyleChange({ fillColor: e.target.value })}
-                    title="Text box background"
-                  >
-                    <option value="transparent">Transparent BG</option>
-                    <option value="#ffffff">Whiteout Mask BG</option>
-                  </select>
+                  {!selectedAnnotation?.isExistingEdit && activeTool !== 'editText' && (
+                    <select
+                      className="spectrum-select"
+                      value={effectiveFill === '#ffffff' ? '#ffffff' : 'transparent'}
+                      onChange={(e) => applyStyleChange({ fillColor: e.target.value })}
+                      title="Text box background"
+                    >
+                      <option value="transparent">Transparent BG</option>
+                      <option value="#ffffff">Whiteout Mask BG</option>
+                    </select>
+                  )}
 
                   <div className="topbar-divider" />
                 </>

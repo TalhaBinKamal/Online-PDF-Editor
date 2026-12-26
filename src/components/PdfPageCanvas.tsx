@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, MessageSquare, ShieldAlert, Trash2, X } from 'lucide-react';
+import { Check, Copy, MessageSquare, RotateCcw, ShieldAlert, Trash2, X } from 'lucide-react';
 import type {
   CropRect,
   DetectedTextSpan,
   EditorTool,
   HeaderFooterConfig,
+  HiddenTextRef,
   ManagedPage,
   NormalizedPoint,
   PdfAnnotation,
@@ -67,6 +68,165 @@ function formatTokenPreview(tpl: string, pageNum: number, total: number): string
     .replace(/\{\{\s*date\s*\}\}/gi, today);
 }
 
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  return `#${[clamp(r), clamp(g), clamp(b)]
+    .map((v) => v.toString(16).padStart(2, '0'))
+    .join('')}`;
+}
+
+function sampleSpanColorsFromCanvas(
+  canvas: HTMLCanvasElement | null,
+  span: DetectedTextSpan
+): { textColor: string; bgColor: string } {
+  const fallback = { textColor: '#141414', bgColor: '#ffffff' };
+  if (!canvas || canvas.width < 4 || canvas.height < 4) return fallback;
+
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return fallback;
+
+    const cw = canvas.width;
+    const ch = canvas.height;
+    const ix0 = Math.max(0, Math.min(cw - 2, Math.floor(span.x * cw)));
+    const iy0 = Math.max(0, Math.min(ch - 2, Math.floor(span.y * ch)));
+    const ix1 = Math.max(ix0 + 2, Math.min(cw, Math.ceil((span.x + span.width) * cw)));
+    const iy1 = Math.max(iy0 + 2, Math.min(ch, Math.ceil((span.y + span.height) * ch)));
+
+    const pad = 3;
+    const ox0 = Math.max(0, ix0 - pad);
+    const oy0 = Math.max(0, iy0 - pad);
+    const ox1 = Math.min(cw, ix1 + pad);
+    const oy1 = Math.min(ch, iy1 + pad);
+    const bw = ox1 - ox0;
+    const bh = oy1 - oy0;
+    if (bw < 2 || bh < 2) return fallback;
+
+    const data = ctx.getImageData(ox0, oy0, bw, bh).data;
+
+    // 1. Dominant background color from perimeter ring around the text span
+    const buckets = new Map<number, { count: number; r: number; g: number; b: number }>();
+    for (let y = 0; y < bh; y++) {
+      const absY = oy0 + y;
+      for (let x = 0; x < bw; x++) {
+        const absX = ox0 + x;
+        const isBorder =
+          absX < ix0 || absX >= ix1 || absY < iy0 || absY >= iy1 || y === 0 || y === bh - 1;
+        if (!isBorder) continue;
+        const off = (y * bw + x) * 4;
+        const r = data[off];
+        const g = data[off + 1];
+        const b = data[off + 2];
+        const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+        const cur = buckets.get(key);
+        if (cur) {
+          cur.count++;
+          cur.r += r;
+          cur.g += g;
+          cur.b += b;
+        } else {
+          buckets.set(key, { count: 1, r, g, b });
+        }
+      }
+    }
+
+    let bgR = 255;
+    let bgG = 255;
+    let bgB = 255;
+    let bestCount = 0;
+    for (const entry of buckets.values()) {
+      if (entry.count > bestCount) {
+        bestCount = entry.count;
+        bgR = entry.r / entry.count;
+        bgG = entry.g / entry.count;
+        bgB = entry.b / entry.count;
+      }
+    }
+
+    // 2. Core glyph ink color from highest-contrast interior pixels (rejecting anti-aliased fringe)
+    let maxDistSq = 0;
+    for (let absY = iy0; absY < iy1; absY++) {
+      const y = absY - oy0;
+      for (let absX = ix0; absX < ix1; absX++) {
+        const x = absX - ox0;
+        const off = (y * bw + x) * 4;
+        const dr = data[off] - bgR;
+        const dg = data[off + 1] - bgG;
+        const db = data[off + 2] - bgB;
+        const dSq = dr * dr + dg * dg + db * db;
+        if (dSq > maxDistSq) maxDistSq = dSq;
+      }
+    }
+
+    const bgColor = rgbToHex(bgR, bgG, bgB);
+    if (maxDistSq < 350) {
+      const lum = bgR * 0.299 + bgG * 0.587 + bgB * 0.114;
+      return { textColor: lum > 128 ? '#141414' : '#ffffff', bgColor };
+    }
+
+    const thresholdSq = maxDistSq * 0.68;
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let inkCount = 0;
+    for (let absY = iy0; absY < iy1; absY++) {
+      const y = absY - oy0;
+      for (let absX = ix0; absX < ix1; absX++) {
+        const x = absX - ox0;
+        const off = (y * bw + x) * 4;
+        const r = data[off];
+        const g = data[off + 1];
+        const b = data[off + 2];
+        const dr = r - bgR;
+        const dg = g - bgG;
+        const db = b - bgB;
+        if (dr * dr + dg * dg + db * db >= thresholdSq) {
+          sumR += r;
+          sumG += g;
+          sumB += b;
+          inkCount++;
+        }
+      }
+    }
+
+    if (inkCount === 0) return { textColor: '#141414', bgColor };
+    return {
+      textColor: rgbToHex(sumR / inkCount, sumG / inkCount, sumB / inkCount),
+      bgColor,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function getPdfMetricFontStack(family?: PdfFontFamily): string {
+  if (family === 'Times') {
+    return '"Times New Roman", Times, "Liberation Serif", "Nimbus Roman", Georgia, serif';
+  }
+  if (family === 'Courier') {
+    return '"Courier New", Courier, "Liberation Mono", "Nimbus Mono PS", monospace';
+  }
+  return 'Helvetica, Arial, "Liberation Sans", "Nimbus Sans", sans-serif';
+}
+
+function getFontAscentRatio(family?: PdfFontFamily): number {
+  if (family === 'Times') return 0.838;
+  if (family === 'Courier') return 0.766;
+  return 0.847;
+}
+
+let sharedMeasureCtx: CanvasRenderingContext2D | null = null;
+function measureInlineTextWidthPx(text: string, fontShorthand: string, minPx: number): number {
+  if (typeof document === 'undefined') return minPx;
+  if (!sharedMeasureCtx) {
+    const c = document.createElement('canvas');
+    sharedMeasureCtx = c.getContext('2d');
+  }
+  if (!sharedMeasureCtx) return minPx;
+  sharedMeasureCtx.font = fontShorthand;
+  return Math.max(minPx, Math.ceil(sharedMeasureCtx.measureText(text || ' ').width));
+}
+
 export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   page,
   pageNumber,
@@ -92,9 +252,22 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const editInputRef = useRef<HTMLInputElement | null>(null);
 
   const [detectedSpans, setDetectedSpans] = useState<DetectedTextSpan[]>([]);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [unmatchedEditIds, setUnmatchedEditIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!editingTextId) return;
+    const raf = requestAnimationFrame(() => {
+      const el = editInputRef.current;
+      if (el && document.activeElement !== el) {
+        el.focus();
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [editingTextId]);
 
   // Live rubber-band / freehand creation state
   const [draftPoints, setDraftPoints] = useState<NormalizedPoint[] | null>(null);
@@ -124,20 +297,41 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   const displayWidth = Math.round(dims.width * zoom);
   const displayHeight = Math.round(dims.height * zoom);
 
-  // Render PDF Canvas whenever page, rotation, crop, or zoom changes
+  const hiddenEntriesKey = JSON.stringify(
+    annotations
+      .filter((a) => a.kind === 'text' && a.isExistingEdit && a.sourceText)
+      .map((a) => ({ id: a.id, ref: a.sourceText! }))
+  );
+
+  // Render PDF Canvas whenever page, rotation, crop, zoom, or hidden native text refs change
   useEffect(() => {
     let cancelled = false;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    renderManagedPageToCanvas(page, sources, canvas, zoom).catch(() => {
-      if (!cancelled) {
-        // Ignore superseded render cancellation
-      }
-    });
+    const entries = JSON.parse(hiddenEntriesKey) as Array<{ id: string; ref: HiddenTextRef }>;
+    const refs = entries.map((e) => e.ref);
+
+    renderManagedPageToCanvas(page, sources, canvas, zoom, refs, () => cancelled)
+      .then(({ unmatched }) => {
+        if (cancelled) return;
+        const nextIds = unmatched
+          .map((idx) => entries[idx]?.id)
+          .filter((v): v is string => Boolean(v));
+        setUnmatchedEditIds((prev) =>
+          prev.length === nextIds.length && prev.every((id, i) => id === nextIds[i])
+            ? prev
+            : nextIds
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          // Ignore superseded render cancellation
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [page, sources, zoom]);
+  }, [page, sources, zoom, hiddenEntriesKey]);
 
   // Extract native PDF text spans when Edit Text mode is active
   useEffect(() => {
@@ -231,6 +425,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   }, [onUpdateAnnotation]);
 
   const handleEditDetectedSpan = (span: DetectedTextSpan) => {
+    const { textColor, bgColor } = sampleSpanColorsFromCanvas(canvasRef.current, span);
     const id = generateId('ann');
     const newAnn: PdfAnnotation = {
       id,
@@ -238,22 +433,31 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       kind: 'text',
       x: span.x,
       y: span.y,
-      width: Math.max(span.width + 0.03, 0.14),
-      height: Math.max(span.height + 0.008, 0.03),
-      color: '#141414',
-      fillColor: '#ffffff',
+      width: span.width,
+      height: span.height,
+      baselineX: span.baselineX,
+      baselineY: span.baselineY,
+      color: textColor,
+      fillColor: 'transparent',
+      maskColor: bgColor,
       opacity: 1,
       text: span.str,
       fontSize: span.fontSize,
       fontFamily: span.fontFamily,
-      fontWeight: 'normal',
-      fontStyle: 'normal',
+      fontWeight: span.fontWeight,
+      fontStyle: span.fontStyle,
       textDecoration: 'none',
       textAlign: 'left',
       isExistingEdit: true,
       replacedSpanId: span.id,
+      sourceText: {
+        transform: span.sourceTransform,
+        width: span.sourceWidth,
+        fontHeight: span.sourceFontHeight,
+      },
     };
     onAddAnnotation(newAnn, false);
+    onSelectAnnotation(id);
     setEditingTextId(id);
   };
 
@@ -272,8 +476,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     onActivatePage();
     if (activeTool === 'pan') return;
 
-    // Deselect if clicking empty page surface in select mode
-    if (activeTool === 'select') {
+    // Deselect / finish inline text edit if clicking empty page surface in Select or Edit PDF Text mode
+    if (activeTool === 'select' || activeTool === 'editText') {
       onSelectAnnotation(null);
       setEditingTextId(null);
       return;
@@ -294,7 +498,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     }
 
     // Point-and-click placement tools
-    if (activeTool === 'addText' || activeTool === 'editText') {
+    if (activeTool === 'addText') {
       const id = generateId('ann');
       const newText: PdfAnnotation = {
         id,
@@ -576,6 +780,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   const replacedSpanIds = new Set(
     annotations.map((a) => a.replacedSpanId).filter((v): v is string => Boolean(v))
   );
+  const unmatchedEditSet = new Set(unmatchedEditIds);
 
   const startMove = (e: React.PointerEvent, ann: PdfAnnotation) => {
     if (activeTool === 'pan') return;
@@ -856,6 +1061,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                   height: `${span.height * 100}%`,
                 }}
                 onPointerDown={(e) => {
+                  e.preventDefault();
                   e.stopPropagation();
                   handleEditDetectedSpan(span);
                 }}
@@ -967,6 +1173,139 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
           const isSelected = selectedAnnotationId === ann.id;
           const isEditingThisText = editingTextId === ann.id;
+
+          if (ann.kind === 'text' && ann.isExistingEdit) {
+            const fsPx = (ann.fontSize || 12) * zoom;
+            const pdfFontStack = getPdfMetricFontStack(ann.fontFamily);
+            const ascRatio = getFontAscentRatio(ann.fontFamily);
+            const weight = ann.fontWeight || 'normal';
+            const style = ann.fontStyle || 'normal';
+            const fontShorthand = `${style} ${weight} ${fsPx}px ${pdfFontStack}`;
+            const measuredW = measureInlineTextWidthPx(
+              ann.text ?? '',
+              fontShorthand,
+              Math.max(12, fsPx * 0.65)
+            );
+            const baseLeftPct = (ann.baselineX ?? ann.x) * 100;
+            const baseTopPct = (ann.baselineY ?? ann.y + ann.height * 0.78) * 100;
+            const needsFallbackMask = !ann.sourceText || unmatchedEditSet.has(ann.id);
+
+            return (
+              <React.Fragment key={ann.id}>
+                {needsFallbackMask && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: `${ann.x * 100}%`,
+                      top: `${ann.y * 100}%`,
+                      width: `${ann.width * 100}%`,
+                      height: `${ann.height * 100}%`,
+                      background: ann.maskColor || '#ffffff',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                )}
+                <div
+                  id={`annotation-${ann.id}`}
+                  className={`existing-text-edit ${isSelected ? 'selected' : ''} ${
+                    isEditingThisText ? 'editing' : ''
+                  } ${activeTool === 'editText' ? 'edit-mode' : ''}`}
+                  style={{
+                    left: `${baseLeftPct}%`,
+                    top: `calc(${baseTopPct}% - ${(ascRatio * fsPx).toFixed(2)}px)`,
+                  }}
+                  onPointerDown={(e) => {
+                    if (activeTool === 'pan') return;
+                    e.stopPropagation();
+                    onActivatePage();
+                    if (activeTool === 'eraser') {
+                      onDeleteAnnotation(ann.id);
+                      return;
+                    }
+                    onSelectAnnotation(ann.id);
+                    if (activeTool === 'editText' && !isEditingThisText) {
+                      e.preventDefault();
+                      setEditingTextId(ann.id);
+                    }
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onSelectAnnotation(ann.id);
+                    setEditingTextId(ann.id);
+                  }}
+                >
+                  {isSelected && !isEditingThisText && (
+                    <div
+                      className="ann-mini-toolbar"
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        className="ann-mini-btn danger"
+                        style={{ width: 'auto', padding: '0 7px', fontSize: 11, gap: 4 }}
+                        title="Revert to original PDF text"
+                        onClick={() => onDeleteAnnotation(ann.id)}
+                      >
+                        <RotateCcw size={12} /> Revert
+                      </button>
+                    </div>
+                  )}
+
+                  {isEditingThisText ? (
+                    <input
+                      ref={editInputRef}
+                      type="text"
+                      autoFocus
+                      className="existing-text-input"
+                      value={ann.text ?? ''}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onChange={(e) =>
+                        onUpdateAnnotation(ann.id, { text: e.target.value }, false)
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'Escape') {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      onBlur={() => {
+                        setEditingTextId(null);
+                        onUpdateAnnotation(ann.id, {}, true);
+                      }}
+                      style={{
+                        width: `${Math.ceil(measuredW + Math.max(10, fsPx * 0.45))}px`,
+                        height: `${Math.ceil(fsPx * 1.16)}px`,
+                        fontFamily: pdfFontStack,
+                        fontSize: `${fsPx}px`,
+                        fontWeight: weight,
+                        fontStyle: style,
+                        textDecoration: ann.textDecoration || 'none',
+                        color: ann.color,
+                        opacity: ann.opacity ?? 1,
+                      }}
+                    />
+                  ) : (
+                    <span
+                      className="existing-text-span"
+                      style={{
+                        minWidth: `${Math.max(8, Math.ceil(fsPx * 0.45))}px`,
+                        minHeight: `${Math.ceil(fsPx)}px`,
+                        fontFamily: pdfFontStack,
+                        fontSize: `${fsPx}px`,
+                        fontWeight: weight,
+                        fontStyle: style,
+                        textDecoration: ann.textDecoration || 'none',
+                        color: ann.color,
+                        opacity: ann.opacity ?? 1,
+                      }}
+                    >
+                      {ann.text || '\u00A0'}
+                    </span>
+                  )}
+                </div>
+              </React.Fragment>
+            );
+          }
 
           const cssFontFamily =
             ann.fontFamily === 'Times'

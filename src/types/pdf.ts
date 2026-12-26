@@ -50,6 +50,15 @@ export interface NormalizedPoint {
   y: number;
 }
 
+export interface HiddenTextRef {
+  /** 6-element PDF user-space text matrix [a, b, c, d, e, f] from pdf.js TextItem */
+  transform: number[];
+  /** Text run width in PDF user-space units */
+  width: number;
+  /** Font height in PDF user-space units */
+  fontHeight: number;
+}
+
 export interface PdfAnnotation {
   id: string;
   pageId: string;
@@ -78,6 +87,14 @@ export interface PdfAnnotation {
   textAlign?: 'left' | 'center' | 'right';
   isExistingEdit?: boolean;
   replacedSpanId?: string;
+  /** Sampled background color used only as fallback mask if stream hiding cannot match */
+  maskColor?: string;
+  /** Normalized [0..1] baseline origin X relative to displayed page width */
+  baselineX?: number;
+  /** Normalized [0..1] baseline origin Y relative to displayed page height */
+  baselineY?: number;
+  /** Original PDF user-space text run reference for content-stream hiding */
+  sourceText?: HiddenTextRef;
 
   /* Freehand / Vector Line properties */
   points?: NormalizedPoint[];
@@ -113,9 +130,20 @@ export interface DetectedTextSpan {
   y: number;
   width: number;
   height: number;
+  /** Normalized [0..1] baseline origin */
+  baselineX: number;
+  baselineY: number;
+  /** Raw pdf.js user-space transform [a, b, c, d, e, f] */
+  sourceTransform: number[];
+  /** Raw pdf.js user-space advance width */
+  sourceWidth: number;
+  /** Raw pdf.js user-space font height */
+  sourceFontHeight: number;
   /** Font size in PDF points */
   fontSize: number;
   fontFamily: PdfFontFamily;
+  fontWeight: 'normal' | 'bold';
+  fontStyle: 'normal' | 'italic';
 }
 
 export interface SearchMatch {

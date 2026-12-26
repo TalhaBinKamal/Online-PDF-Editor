@@ -12,18 +12,93 @@ import type {
   DetectedTextSpan,
   DocumentMetadata,
   HeaderFooterConfig,
+  HiddenTextRef,
   ManagedPage,
   PdfAnnotation,
   PdfFontFamily,
   WatermarkConfig,
 } from '../types/pdf';
+import { hideTextRunsOnPage } from './contentStreamEditor';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = `${import.meta.env.BASE_URL}pdf.worker.min.mjs`;
+
+let sharedPdfWorker: pdfjsLib.PDFWorker | null = null;
+function getSharedPdfWorker(): pdfjsLib.PDFWorker {
+  if (!sharedPdfWorker || sharedPdfWorker.destroyed) {
+    sharedPdfWorker = new pdfjsLib.PDFWorker();
+  }
+  return sharedPdfWorker;
+}
 
 export interface LoadedPdfSource {
   sourceId: string;
   bytes: Uint8Array;
   proxy: PDFDocumentProxy;
+}
+
+interface HiddenTextVariantEntry {
+  proxy: PDFDocumentProxy;
+  loadingTask: ReturnType<typeof pdfjsLib.getDocument>;
+  unmatched: number[];
+}
+
+const hiddenVariantCache = new Map<string, Promise<HiddenTextVariantEntry>>();
+const MAX_VARIANT_CACHE = 40;
+
+async function getHiddenTextVariant(
+  source: LoadedPdfSource,
+  pageIndex: number,
+  refs: HiddenTextRef[]
+): Promise<HiddenTextVariantEntry> {
+  const cacheKey = `${source.sourceId}:${pageIndex}:${JSON.stringify(refs)}`;
+  const existing = hiddenVariantCache.get(cacheKey);
+  if (existing) {
+    hiddenVariantCache.delete(cacheKey);
+    hiddenVariantCache.set(cacheKey, existing);
+    return existing;
+  }
+
+  const promise = (async (): Promise<HiddenTextVariantEntry> => {
+    const doc = await PDFDocument.load(source.bytes, { ignoreEncryption: true });
+    const matched = hideTextRunsOnPage(doc, pageIndex, refs);
+    const unmatched: number[] = [];
+    for (let i = 0; i < refs.length; i++) {
+      if (!matched.has(i)) unmatched.push(i);
+    }
+
+    const singleDoc = await PDFDocument.create();
+    const [copiedPage] = await singleDoc.copyPages(doc, [pageIndex]);
+    singleDoc.addPage(copiedPage);
+    const variantBytes = await singleDoc.save();
+
+    const loadingTask = pdfjsLib.getDocument({
+      data: variantBytes.slice(),
+      worker: getSharedPdfWorker(),
+      disableWorkerRendering: true,
+    });
+    const proxy = await loadingTask.promise;
+    return { proxy, loadingTask, unmatched };
+  })();
+
+  hiddenVariantCache.set(cacheKey, promise);
+  promise.catch(() => {
+    hiddenVariantCache.delete(cacheKey);
+  });
+
+  if (hiddenVariantCache.size > MAX_VARIANT_CACHE) {
+    const oldestKey = hiddenVariantCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      const evicted = hiddenVariantCache.get(oldestKey);
+      hiddenVariantCache.delete(oldestKey);
+      evicted
+        ?.then((entry) => entry.loadingTask.destroy())
+        .catch(() => {
+          // Ignore cleanup errors
+        });
+    }
+  }
+
+  return promise;
 }
 
 export function generateId(prefix = 'id'): string {
@@ -73,7 +148,11 @@ export async function loadPdfSource(
 
   // Always pass a separate copy to pdf.js worker so safeCopy never detaches
   const workerCopy = safeCopy.slice();
-  const loadingTask = pdfjsLib.getDocument({ data: workerCopy });
+  const loadingTask = pdfjsLib.getDocument({
+    data: workerCopy,
+    worker: getSharedPdfWorker(),
+    disableWorkerRendering: true,
+  });
   const proxy = await loadingTask.promise;
   const sourceId = existingSourceId || generateId('src');
 
@@ -123,12 +202,15 @@ export async function renderManagedPageToCanvas(
   page: ManagedPage,
   sources: Record<string, LoadedPdfSource>,
   canvas: HTMLCanvasElement,
-  scale: number
-): Promise<void> {
+  scale: number,
+  hiddenRefs?: HiddenTextRef[],
+  isCancelled?: () => boolean
+): Promise<{ unmatched: number[] }> {
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   const dims = getEffectivePageDimensions(page);
 
   if (page.sourceId === 'blank' || !sources[page.sourceId]) {
+    if (isCancelled?.()) return { unmatched: [] };
     canvas.width = Math.floor(dims.width * scale * dpr);
     canvas.height = Math.floor(dims.height * scale * dpr);
     canvas.style.width = `${dims.width * scale}px`;
@@ -138,24 +220,44 @@ export async function renderManagedPageToCanvas(
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
-    return;
+    return { unmatched: [] };
   }
 
-  const proxy = sources[page.sourceId].proxy;
-  const pdfPage = await proxy.getPage(page.sourcePageIndex + 1);
+  const src = sources[page.sourceId];
+  let pdfPage;
+  let unmatched: number[] = [];
+
+  if (hiddenRefs && hiddenRefs.length > 0) {
+    try {
+      const variant = await getHiddenTextVariant(src, page.sourcePageIndex, hiddenRefs);
+      if (isCancelled?.()) return { unmatched: variant.unmatched };
+      pdfPage = await variant.proxy.getPage(1);
+      unmatched = variant.unmatched;
+    } catch {
+      pdfPage = await src.proxy.getPage(page.sourcePageIndex + 1);
+      unmatched = hiddenRefs.map((_, idx) => idx);
+    }
+  } else {
+    pdfPage = await src.proxy.getPage(page.sourcePageIndex + 1);
+  }
+
+  if (isCancelled?.()) return { unmatched };
+
   const totalRotation = (((page.nativeRotation + page.rotationDelta) % 360) + 360) % 360;
   const fullViewport = pdfPage.getViewport({ scale: scale * dpr, rotation: totalRotation });
+
+  const offscreen = document.createElement('canvas');
+  offscreen.width = Math.max(1, Math.floor(fullViewport.width));
+  offscreen.height = Math.max(1, Math.floor(fullViewport.height));
+  await pdfPage.render({ canvas: offscreen, viewport: fullViewport }).promise;
+
+  if (isCancelled?.()) return { unmatched };
 
   if (page.crop) {
     const cropX = page.crop.x * fullViewport.width;
     const cropY = page.crop.y * fullViewport.height;
     const cropW = Math.max(20, Math.floor(page.crop.width * fullViewport.width));
     const cropH = Math.max(20, Math.floor(page.crop.height * fullViewport.height));
-
-    const offscreen = document.createElement('canvas');
-    offscreen.width = Math.floor(fullViewport.width);
-    offscreen.height = Math.floor(fullViewport.height);
-    await pdfPage.render({ canvas: offscreen, viewport: fullViewport }).promise;
 
     canvas.width = cropW;
     canvas.height = cropH;
@@ -167,18 +269,19 @@ export async function renderManagedPageToCanvas(
       ctx.fillRect(0, 0, cropW, cropH);
       ctx.drawImage(offscreen, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
     }
-    return;
+    return { unmatched };
   }
 
-  canvas.width = Math.floor(fullViewport.width);
-  canvas.height = Math.floor(fullViewport.height);
+  canvas.width = offscreen.width;
+  canvas.height = offscreen.height;
   canvas.style.width = `${dims.width * scale}px`;
   canvas.style.height = `${dims.height * scale}px`;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.drawImage(offscreen, 0, 0);
+  }
 
-  await pdfPage.render({
-    canvas,
-    viewport: fullViewport,
-  }).promise;
+  return { unmatched };
 }
 
 export async function generatePageThumbnail(
@@ -206,6 +309,18 @@ export async function extractPageTextSpans(
   const textContent = await pdfPage.getTextContent();
   const styles = textContent.styles || {};
 
+  // Ensure commonObjs has resolved font descriptors so bold/italic/family are accurate
+  const needsFontLoad = textContent.items.some(
+    (item) => 'fontName' in item && item.fontName && !pdfPage.commonObjs.has(item.fontName)
+  );
+  if (needsFontLoad) {
+    try {
+      await pdfPage.getOperatorList();
+    } catch {
+      // Fallback to textContent.styles if operator list unavailable
+    }
+  }
+
   const spans: DetectedTextSpan[] = [];
   textContent.items.forEach((rawItem, idx) => {
     if (!('str' in rawItem)) return;
@@ -213,45 +328,91 @@ export async function extractPageTextSpans(
     if (!str || !str.trim()) return;
 
     const tx = pdfjsLib.Util.transform(viewport.transform, rawItem.transform);
-    const fontHeight = Math.max(7, Math.hypot(tx[2], tx[3]));
+    const fontHeight = Math.max(5.5, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]));
     const left = tx[4];
-    const top = tx[5] - fontHeight * 0.88;
-    const width = Math.max(fontHeight * 0.6, rawItem.width || str.length * fontHeight * 0.52);
-    const height = fontHeight * 1.24;
+    const top = tx[5] - fontHeight * 0.85;
+    const width = Math.max(fontHeight * 0.45, rawItem.width || str.length * fontHeight * 0.52);
+    const height = fontHeight * 1.18;
 
     let normX = left / viewport.width;
     let normY = top / viewport.height;
     let normW = width / viewport.width;
     let normH = height / viewport.height;
+    let baselineX = tx[4] / viewport.width;
+    let baselineY = tx[5] / viewport.height;
 
     if (page.crop) {
       normX = (normX - page.crop.x) / page.crop.width;
       normY = (normY - page.crop.y) / page.crop.height;
       normW = normW / page.crop.width;
       normH = normH / page.crop.height;
+      baselineX = (baselineX - page.crop.x) / page.crop.width;
+      baselineY = (baselineY - page.crop.y) / page.crop.height;
       if (normX + normW < 0 || normY + normH < 0 || normX > 1 || normY > 1) {
         return;
       }
     }
 
-    const styleObj = styles[rawItem.fontName];
-    const familyLower = (styleObj?.fontFamily || rawItem.fontName || '').toLowerCase();
-    let fontFamily: PdfFontFamily = 'Helvetica';
-    if (familyLower.includes('serif') || familyLower.includes('times') || familyLower.includes('georgia')) {
-      fontFamily = 'Times';
-    } else if (familyLower.includes('mono') || familyLower.includes('courier')) {
-      fontFamily = 'Courier';
+    let fontObj: Record<string, unknown> | null = null;
+    if (rawItem.fontName && pdfPage.commonObjs.has(rawItem.fontName)) {
+      try {
+        fontObj = pdfPage.commonObjs.get(rawItem.fontName) as Record<string, unknown>;
+      } catch {
+        fontObj = null;
+      }
     }
+
+    const rawPdfFontName =
+      typeof fontObj?.name === 'string' ? fontObj.name.replace(/^[A-Z]{6}\+/, '') : '';
+    const styleObj = styles[rawItem.fontName];
+    const combinedLower =
+      `${rawPdfFontName} ${styleObj?.fontFamily || ''} ${rawItem.fontName || ''}`.toLowerCase();
+
+    let fontFamily: PdfFontFamily = 'Helvetica';
+    if (
+      /courier|mono|consolas|menlo|fira\s*code|jetbrains|typewriter|inconsolata/.test(combinedLower)
+    ) {
+      fontFamily = 'Courier';
+    } else if (
+      /times|roman|georgia|garamond|cambria|palatino|baskerville|minion|bookman|serif/.test(
+        combinedLower
+      ) &&
+      !combinedLower.includes('sans')
+    ) {
+      fontFamily = 'Times';
+    }
+
+    const nameLower = rawPdfFontName.toLowerCase();
+    const isBold =
+      Boolean(fontObj?.bold) ||
+      Boolean(fontObj?.black) ||
+      /bold|black|heavy|semibold|demibold|extrabold|ultrabold/.test(nameLower);
+    const isItalic =
+      Boolean(fontObj?.italic) || /italic|oblique|slanted|inclined/.test(nameLower);
+
+    const sourceFontHeight =
+      Math.hypot(rawItem.transform[2], rawItem.transform[3]) ||
+      Math.hypot(rawItem.transform[0], rawItem.transform[1]) ||
+      fontHeight;
+    const sourceWidth =
+      rawItem.width && rawItem.width > 0 ? rawItem.width : str.length * sourceFontHeight * 0.5;
 
     spans.push({
       id: `${page.id}_span_${idx}`,
       str,
-      x: Math.max(0, Math.min(0.98, normX)),
-      y: Math.max(0, Math.min(0.98, normY)),
-      width: Math.min(1 - Math.max(0, normX), normW + 0.008),
+      x: Math.max(0, Math.min(0.99, normX)),
+      y: Math.max(0, Math.min(0.99, normY)),
+      width: Math.min(1 - Math.max(0, normX), normW),
       height: Math.min(1 - Math.max(0, normY), normH),
+      baselineX,
+      baselineY,
+      sourceTransform: Array.from(rawItem.transform),
+      sourceWidth,
+      sourceFontHeight,
       fontSize: Math.round(fontHeight * 10) / 10,
       fontFamily,
+      fontWeight: isBold ? 'bold' : 'normal',
+      fontStyle: isItalic ? 'italic' : 'normal',
     });
   });
 
@@ -469,12 +630,36 @@ export async function exportEditedPdfBytes(params: {
 
   for (let pageIdx = 0; pageIdx < targetPages.length; pageIdx++) {
     const managed = targetPages[pageIdx];
+    const pageAnnotations = annotations.filter((a) => a.pageId === managed.id);
+    const existingEditEntries = pageAnnotations
+      .filter((a) => a.kind === 'text' && a.isExistingEdit && a.sourceText)
+      .map((a) => ({ annId: a.id, ref: a.sourceText! }));
+    const unmatchedEditIds = new Set<string>();
+
     let pdfPage: PDFPage;
 
     if (managed.sourceId === 'blank' || !loadedSourceDocs[managed.sourceId]) {
       pdfPage = outDoc.addPage([managed.baseWidth, managed.baseHeight]);
     } else {
-      const srcDoc = loadedSourceDocs[managed.sourceId];
+      let srcDoc = loadedSourceDocs[managed.sourceId];
+      if (existingEditEntries.length > 0 && sources[managed.sourceId]) {
+        srcDoc = await PDFDocument.load(sources[managed.sourceId].bytes, {
+          ignoreEncryption: true,
+        });
+        const matchedSet = hideTextRunsOnPage(
+          srcDoc,
+          managed.sourcePageIndex,
+          existingEditEntries.map((e) => e.ref)
+        );
+        existingEditEntries.forEach((entry, idx) => {
+          if (!matchedSet.has(idx)) {
+            unmatchedEditIds.add(entry.annId);
+          }
+        });
+      } else if (existingEditEntries.length > 0) {
+        existingEditEntries.forEach((entry) => unmatchedEditIds.add(entry.annId));
+      }
+
       // Embed source page as form XObject so annotations always use upright top-left visual coordinates
       const [copiedPage] = await outDoc.copyPages(srcDoc, [managed.sourcePageIndex]);
       const totalRotation = (((managed.nativeRotation + managed.rotationDelta) % 360) + 360) % 360;
@@ -527,7 +712,6 @@ export async function exportEditedPdfBytes(params: {
     }
 
     const { width: pageW, height: pageH } = pdfPage.getSize();
-    const pageAnnotations = annotations.filter((a) => a.pageId === managed.id);
 
     // Draw each annotation on this page
     for (const ann of pageAnnotations) {
@@ -638,6 +822,77 @@ export async function exportEditedPdfBytes(params: {
               thickness: strokeW,
               color: rgb(col.r, col.g, col.b),
               opacity: ann.opacity ?? 1,
+            });
+          }
+        }
+      } else if (ann.kind === 'text' && ann.isExistingEdit) {
+        // Only paint a sampled-background mask if content-stream glyph hiding could not match
+        if (!ann.sourceText || unmatchedEditIds.has(ann.id)) {
+          const bg = hexToRgbNormalized(ann.maskColor || '#ffffff');
+          pdfPage.drawRectangle({
+            x: boxX,
+            y: boxY,
+            width: boxW,
+            height: boxH,
+            color: rgb(bg.r, bg.g, bg.b),
+            opacity: 1,
+          });
+        }
+
+        const content = ann.text ?? '';
+        if (content.trim()) {
+          const fontSize = ann.fontSize || 12;
+          const weight = ann.fontWeight || 'normal';
+          const style = ann.fontStyle || 'normal';
+          const baseX = (ann.baselineX ?? ann.x) * pageW;
+          const baseY = pageH - (ann.baselineY ?? ann.y + ann.height * 0.78) * pageH;
+
+          if (!isWinAnsiSafe(content)) {
+            const estW = Math.max(boxW, content.length * fontSize * 0.65 + 8);
+            const estH = Math.max(boxH, fontSize * 1.35);
+            const pngUrl = rasterizeUnicodeTextToPng(
+              content,
+              estW,
+              estH,
+              fontSize,
+              ann.fontFamily || 'Helvetica',
+              weight,
+              style,
+              ann.color || '#000000',
+              'left'
+            );
+            const pngImg = await outDoc.embedPng(pngUrl);
+            pdfPage.drawImage(pngImg, {
+              x: baseX - 2,
+              y: baseY - fontSize * 0.3,
+              width: estW,
+              height: estH,
+              opacity: ann.opacity ?? 1,
+            });
+          } else {
+            const pdfFont = selectFont(ann.fontFamily, weight, style);
+            const rawLines = content.replace(/\r\n/g, '\n').split('\n');
+            rawLines.forEach((line, idx) => {
+              if (!line) return;
+              const textY = baseY - idx * fontSize * 1.2;
+              const lineWidth = pdfFont.widthOfTextAtSize(line, fontSize);
+              pdfPage.drawText(line, {
+                x: baseX,
+                y: textY,
+                size: fontSize,
+                font: pdfFont,
+                color: rgb(col.r, col.g, col.b),
+                opacity: ann.opacity ?? 1,
+              });
+              if (ann.textDecoration === 'underline' && lineWidth > 0) {
+                pdfPage.drawLine({
+                  start: { x: baseX, y: textY - 1.5 },
+                  end: { x: baseX + lineWidth, y: textY - 1.5 },
+                  thickness: Math.max(0.8, fontSize * 0.07),
+                  color: rgb(col.r, col.g, col.b),
+                  opacity: ann.opacity ?? 1,
+                });
+              }
             });
           }
         }
