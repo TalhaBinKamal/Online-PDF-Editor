@@ -87,6 +87,7 @@ export interface PdfAnnotation {
   textAlign?: 'left' | 'center' | 'right';
   isExistingEdit?: boolean;
   replacedSpanId?: string;
+  sourceFont?: { name: string; family: PdfFontFamily; weight: 'normal' | 'bold'; style: 'normal' | 'italic' };
   /** Sampled background color used only as fallback mask if stream hiding cannot match */
   maskColor?: string;
   /** Normalized [0..1] baseline origin X relative to displayed page width */
@@ -139,6 +140,7 @@ export interface DetectedTextSpan {
   sourceWidth: number;
   /** Raw pdf.js user-space font height */
   sourceFontHeight: number;
+  sourceFont?: PdfAnnotation["sourceFont"];
   /** Font size in PDF points */
   fontSize: number;
   fontFamily: PdfFontFamily;

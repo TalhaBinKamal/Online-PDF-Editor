@@ -1,3 +1,4 @@
+import { coversText, originalFontName, sourceFace } from '../utils/sourceFonts';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, MessageSquare, RotateCcw, ShieldAlert, Trash2, X } from 'lucide-react';
 import type {
@@ -303,17 +304,37 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       .map((a) => ({ id: a.id, ref: a.sourceText! }))
   );
 
+  // Keep the page shell for scrolling, but release distant canvas backing stores.
+  const [nearby, setNearby] = useState(false);
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const observer = new IntersectionObserver(([entry]) => setNearby(entry.isIntersecting), {
+      root: shell.closest('#pdf-stage-viewport'),
+      rootMargin: '900px 0px',
+    });
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, []);
+
+  const [renderedKey, setRenderedKey] = useState<string | null>(null);
+  const renderKey = JSON.stringify([page.id, page.rotationDelta, page.crop, zoom, hiddenEntriesKey]);
+
   // Render PDF Canvas whenever page, rotation, crop, zoom, or hidden native text refs change
   useEffect(() => {
     let cancelled = false;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !nearby) {
+      setRenderedKey(null);
+      return;
+    }
     const entries = JSON.parse(hiddenEntriesKey) as Array<{ id: string; ref: HiddenTextRef }>;
     const refs = entries.map((e) => e.ref);
 
     renderManagedPageToCanvas(page, sources, canvas, zoom, refs, () => cancelled)
       .then(({ unmatched }) => {
         if (cancelled) return;
+        setRenderedKey(renderKey);
         const nextIds = unmatched
           .map((idx) => entries[idx]?.id)
           .filter((v): v is string => Boolean(v));
@@ -331,12 +352,43 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [page, sources, zoom, hiddenEntriesKey]);
+  }, [page, sources, zoom, hiddenEntriesKey, nearby, renderKey]);
+
+  // Keep font bytes out of annotation history and reload faces after restoring a project.
+  const sourceBytes = sources[page.sourceId]?.bytes;
+  const fontNames = JSON.stringify([...new Set(annotations.map(originalFontName).filter(Boolean))]);
+  const [previewFonts, setPreviewFonts] = useState(new Map<string, {
+    family: string;
+    face: NonNullable<Awaited<ReturnType<typeof sourceFace>>>;
+  }>());
+
+  useEffect(() => {
+    if (!sourceBytes || fontNames === '[]') return;
+    let cancelled = false;
+    const registered: FontFace[] = [];
+    const names: string[] = JSON.parse(fontNames);
+    for (const name of names) {
+      void sourceFace(sourceBytes, page.sourcePageIndex, name).then(async face => {
+        if (!face || cancelled) return;
+        const family = generateId('embedded');
+        const native = await new FontFace(family, face.bytes).load();
+        if (cancelled) return;
+        document.fonts.add(native);
+        registered.push(native);
+        setPreviewFonts(prev => new Map(prev).set(name, { family, face }));
+      }).catch(() => { /* Browser rejected this font. Keep the metric fallback. */ });
+    }
+    return () => {
+      cancelled = true;
+      registered.forEach(font => document.fonts.delete(font));
+      setPreviewFonts(new Map());
+    };
+  }, [sourceBytes, page.sourcePageIndex, fontNames]);
 
   // Extract native PDF text spans when Edit Text mode is active
   useEffect(() => {
     let cancelled = false;
-    if (activeTool !== 'editText') {
+    if (!nearby || activeTool !== 'editText') {
       return;
     }
     extractPageTextSpans(page, sources)
@@ -349,7 +401,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeTool, page, sources]);
+  }, [activeTool, page, sources, nearby]);
 
   const getNormalizedCoords = (clientX: number, clientY: number): NormalizedPoint => {
     const el = shellRef.current;
@@ -443,6 +495,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       opacity: 1,
       text: span.str,
       fontSize: span.fontSize,
+      sourceFont: span.sourceFont,
       fontFamily: span.fontFamily,
       fontWeight: span.fontWeight,
       fontStyle: span.fontStyle,
@@ -842,7 +895,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       </div>
 
       {/* Layer 1: Rendered PDF Canvas */}
-      <canvas ref={canvasRef} className="pdf-render-canvas" />
+      {nearby && <canvas ref={canvasRef} className="pdf-render-canvas" />}
 
       {/* Layer 2: Watermark & Header/Footer Live Preview */}
       <div className="page-decorations-layer">
@@ -1046,7 +1099,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         onPointerUp={handleSurfacePointerUp}
       >
         {/* Native PDF Detected Text Spans (Acrobat Edit Text Mode) */}
-        {activeTool === 'editText' &&
+        {nearby && renderedKey === renderKey && activeTool === 'editText' &&
           detectedSpans
             .filter((sp) => !replacedSpanIds.has(sp.id))
             .map((span) => (
@@ -1176,10 +1229,13 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
           if (ann.kind === 'text' && ann.isExistingEdit) {
             const fsPx = (ann.fontSize || 12) * zoom;
-            const pdfFontStack = getPdfMetricFontStack(ann.fontFamily);
+            const preview = previewFonts.get(originalFontName(ann) ?? '');
+            const useOriginal = preview && coversText(preview.face, ann.text ?? '');
+            const pdfFontStack = useOriginal ? preview.family : getPdfMetricFontStack(ann.fontFamily);
             const ascRatio = getFontAscentRatio(ann.fontFamily);
-            const weight = ann.fontWeight || 'normal';
-            const style = ann.fontStyle || 'normal';
+            // The embedded face already includes weight and slant.
+            const weight = useOriginal ? 'normal' : ann.fontWeight || 'normal';
+            const style = useOriginal ? 'normal' : ann.fontStyle || 'normal';
             const fontShorthand = `${style} ${weight} ${fsPx}px ${pdfFontStack}`;
             const measuredW = measureInlineTextWidthPx(
               ann.text ?? '',
@@ -1345,12 +1401,12 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                       type="button"
                       className="ann-mini-btn"
                       style={{ width: 'auto', padding: '0 6px', fontSize: 11, gap: 4 }}
-                      title="Permanently burn redaction"
+                      title="Flatten this page on export"
                       onClick={() =>
                         onUpdateAnnotation(ann.id, { redactionApplied: true }, true)
                       }
                     >
-                      <ShieldAlert size={12} /> Burn Redaction
+                      <ShieldAlert size={12} /> Apply Redaction
                     </button>
                   )}
                   <button

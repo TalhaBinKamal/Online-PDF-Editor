@@ -25,7 +25,7 @@ A full-featured, 100% client-side **Online PDF Editor, Signer, Form Builder & Pa
 - **Sticky Note Comments**: Collapsible sticky-note pins with reviewer timestamps and a synchronized **Comments & Edits** right-hand panel.
 - **Vector Drawing & Callouts**: Freehand ink pen, Eraser, Rectangles, Ellipses, Lines, and Vector Arrows.
 - **Official Stamps**: One-click `APPROVED`, `CONFIDENTIAL`, `DRAFT`, `FINAL`, `SIGN HERE`, `REVIEWED`, and `VOID` badges.
-- **Redaction**: Mark confidential regions for redaction and permanently burn solid blackout masks with optional `REDACTED` labels.
+- **Redaction**: PDF and PNG exports flatten pages containing any redaction mark into images, including marks awaiting confirmation. Text and forms on those pages lose interactivity. Plain text export skips those pages. The editable original and document metadata remain unchanged. Review the exported copy before sharing.
 
 ### 4. Prepare Interactive Forms (AcroForm)
 - Place real interactive PDF form widgets (**Text Input**, **Checkbox**, and **Dropdown Select**) compiled directly into the exported PDF's `AcroForm` dictionary via `pdf-lib`.
@@ -92,3 +92,7 @@ src/
 ├── App.tsx                      # Application controller, menubar, formatting ribbon & shortcuts
 └── index.css                    # Adobe Spectrum 2 Light & Dark CSS design system
 ```
+
+### Browser smoke test
+
+With Python Playwright and Chromium installed, run `npm run dev` on port 5173 and `python tests/editor_smoke.py` in a second terminal. The test generates a 24-page PDF locally.

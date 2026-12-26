@@ -65,7 +65,7 @@ import {
   generatePageThumbnail,
   getEffectivePageDimensions,
   loadPdfSource,
-  renderManagedPageToCanvas,
+  renderEditedPage,
   triggerBlobDownload,
   type LoadedPdfSource,
 } from './utils/pdfEngine';
@@ -256,14 +256,17 @@ export function App() {
   // Snapshot helper for Undo / Redo
   const captureSnapshot = useCallback((): EditorSnapshot => {
     return {
-      pages: pages.map((p) => ({ ...p })),
-      annotations: annotations.map((a) => ({ ...a })),
-      watermark: { ...watermark },
-      headerFooter: { ...headerFooter },
+      // State updates are immutable. Share unchanged pages and annotations across edits.
+      pages,
+      annotations,
+      watermark,
+      headerFooter,
     };
   }, [pages, annotations, watermark, headerFooter]);
 
+  const liveEdit = useRef<string | null>(null);
   const recordHistoryBeforeChange = useCallback(() => {
+    liveEdit.current = null;
     const snap = captureSnapshot();
     setUndoStack((prev) => [...prev.slice(-49), snap]);
     setRedoStack([]);
@@ -272,10 +275,13 @@ export function App() {
 
   const handleUndo = useCallback(() => {
     if (undoStack.length === 0) return;
+    liveEdit.current = null;
+    setIsModified(true);
     const previous = undoStack[undoStack.length - 1];
     const current = captureSnapshot();
     setRedoStack((r) => [...r, current]);
     setUndoStack((u) => u.slice(0, -1));
+    setCurrentPageIndex(i => Math.min(i, previous.pages.length - 1));
     setPages(previous.pages);
     setAnnotations(previous.annotations);
     setWatermark(previous.watermark);
@@ -285,10 +291,13 @@ export function App() {
 
   const handleRedo = useCallback(() => {
     if (redoStack.length === 0) return;
+    liveEdit.current = null;
+    setIsModified(true);
     const next = redoStack[redoStack.length - 1];
     const current = captureSnapshot();
     setUndoStack((u) => [...u, current]);
     setRedoStack((r) => r.slice(0, -1));
+    setCurrentPageIndex(i => Math.min(i, next.pages.length - 1));
     setPages(next.pages);
     setAnnotations(next.annotations);
     setWatermark(next.watermark);
@@ -303,17 +312,21 @@ export function App() {
     let cancelled = false;
 
     (async () => {
+      const urls = new Map<string, string>();
       for (const target of missing) {
         if (cancelled) break;
         try {
           const url = await generatePageThumbnail(target, sources);
           if (cancelled) break;
-          setPages((prev) =>
-            prev.map((p) => (p.id === target.id && !p.thumbnailUrl ? { ...p, thumbnailUrl: url } : p))
-          );
+          urls.set(target.id, url);
+          // Publish progressively without restarting the loop on every page.
+          if (urls.size === 12) break;
         } catch {
           // Skip thumbnail failure
         }
+      }
+      if (!cancelled && urls.size) {
+        setPages(prev => prev.map(p => urls.has(p.id) ? { ...p, thumbnailUrl: urls.get(p.id) } : p));
       }
     })();
 
@@ -330,14 +343,17 @@ export function App() {
     }
 
     let cancelled = false;
-    (async () => {
+    const timer = window.setTimeout(async () => {
       const hits: SearchMatch[] = [];
       for (let i = 0; i < pages.length; i++) {
         if (cancelled) return;
         const p = pages[i];
-        const spans = await extractPageTextSpans(p, sources);
+        const pageAnns = annotations.filter(a => a.pageId === p.id);
+        const replaced = new Set(pageAnns.map(a => a.replacedSpanId));
+        const spans = await extractPageTextSpans(p, sources).catch(() => []);
+        if (cancelled) return;
         for (const sp of spans) {
-          if (sp.str.toLowerCase().includes(q)) {
+          if (!replaced.has(sp.id) && sp.str.toLowerCase().includes(q)) {
             hits.push({
               id: generateId('hit'),
               pageId: p.id,
@@ -351,7 +367,6 @@ export function App() {
           }
         }
         // Also search user-added text annotations
-        const pageAnns = annotations.filter((a) => a.pageId === p.id && a.text);
         for (const ann of pageAnns) {
           if ((ann.text || '').toLowerCase().includes(q)) {
             hits.push({
@@ -371,9 +386,10 @@ export function App() {
         setSearchMatches(hits);
         setActiveMatchIndex(0);
       }
-    })();
+    }, 180);
 
     return () => {
+      window.clearTimeout(timer);
       cancelled = true;
     };
   }, [searchQuery, pages, sources, annotations]);
@@ -552,6 +568,7 @@ export function App() {
   const handleAddAnnotation = useCallback(
     (ann: PdfAnnotation, switchToSelect = true) => {
       recordHistoryBeforeChange();
+      if (ann.isExistingEdit) liveEdit.current = ann.id;
       setAnnotations((prev) => [...prev, ann]);
       setSelectedAnnotationId(ann.id);
       if (switchToSelect) {
@@ -563,14 +580,14 @@ export function App() {
 
   const handleUpdateAnnotation = useCallback(
     (id: string, patch: Partial<PdfAnnotation>, commitHistory = false) => {
-      if (commitHistory) {
-        recordHistoryBeforeChange();
-      } else {
-        setIsModified(true);
+      // Capture the state before a gesture's first change, never on blur or pointer-up.
+      if (!Object.keys(patch).length) {
+        if (liveEdit.current === id) liveEdit.current = null;
+        return;
       }
-      if (Object.keys(patch).length > 0) {
-        setAnnotations((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
-      }
+      if (commitHistory || liveEdit.current !== id) recordHistoryBeforeChange();
+      liveEdit.current = commitHistory ? null : id;
+      setAnnotations(prev => prev.map(a => a.id === id ? { ...a, ...patch } : a));
     },
     [recordHistoryBeforeChange]
   );
@@ -616,7 +633,7 @@ export function App() {
     setAnnotations((prev) =>
       prev.map((a) => (a.kind === 'redact' ? { ...a, redactionApplied: true } : a))
     );
-    pushToast(`Permanently applied ${unapplied.length} redaction(s)`, 'success');
+    pushToast(`Marked ${unapplied.length} redaction(s). Export will flatten affected pages.`, 'success');
   }, [annotations, recordHistoryBeforeChange, pushToast]);
 
   // Page manipulation actions
@@ -658,28 +675,25 @@ export function App() {
     (pageIds: string[]) => {
       recordHistoryBeforeChange();
       const newAnnotations: PdfAnnotation[] = [];
-      setPages((prev) => {
-        const result: ManagedPage[] = [];
-        for (const p of prev) {
-          result.push(p);
-          if (pageIds.includes(p.id)) {
-            const newPageId = generateId('page');
-            result.push({ ...p, id: newPageId });
-            annotations
-              .filter((a) => a.pageId === p.id)
-              .forEach((a) => {
-                newAnnotations.push({ ...a, id: generateId('ann'), pageId: newPageId });
-              });
-          }
+      const result: ManagedPage[] = [];
+      for (const page of pages) {
+        result.push(page);
+        if (!pageIds.includes(page.id)) continue;
+        const pageId = generateId('page');
+        result.push({ ...page, id: pageId });
+        for (const ann of annotations) {
+          if (ann.pageId !== page.id) continue;
+          const replacedSpanId = ann.replacedSpanId?.replace(page.id + '_span_', pageId + '_span_');
+          newAnnotations.push({ ...ann, id: generateId('ann'), pageId, replacedSpanId });
         }
-        return result;
-      });
+      }
+      setPages(result);
       if (newAnnotations.length > 0) {
         setAnnotations((prev) => [...prev, ...newAnnotations]);
       }
       pushToast(`Duplicated ${pageIds.length} page(s)`, 'info');
     },
-    [annotations, recordHistoryBeforeChange, pushToast]
+    [pages, annotations, recordHistoryBeforeChange, pushToast]
   );
 
   const handleDeletePages = useCallback(
@@ -857,33 +871,32 @@ export function App() {
       const url = URL.createObjectURL(blob);
       const printWin = window.open(url, '_blank');
       if (!printWin) {
-        window.print();
+        triggerBlobDownload(bytes, 'print.pdf');
+        pushToast('Print window blocked. Open the downloaded PDF to print.', 'info');
       }
       setTimeout(() => URL.revokeObjectURL(url), 30000);
     } catch {
-      window.print();
+      pushToast('Could not prepare the PDF for printing', 'error');
     }
-  }, [pages, sources, annotations, watermark, headerFooter, metadata]);
+  }, [pages, sources, annotations, watermark, headerFooter, metadata, pushToast]);
 
   // Export Current Page as High-Res PNG
   const handleExportCurrentPagePng = useCallback(async () => {
     const cur = pages[currentPageIndex];
     if (!cur) return;
-    const offscreen = document.createElement('canvas');
-    await renderManagedPageToCanvas(cur, sources, offscreen, 2);
-    offscreen.toBlob((blob) => {
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${fileName.replace(/\.pdf$/i, '')}-page-${currentPageIndex + 1}.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 3000);
+    try {
+      const canvas = await renderEditedPage(
+        { pages, sources, annotations, watermark, headerFooter, metadata }, currentPageIndex
+      );
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('PNG encoding failed');
+      triggerBlobDownload(new Uint8Array(await blob.arrayBuffer()),
+        `${fileName.replace(/\.pdf$/i, '')}-page-${currentPageIndex + 1}.png`, 'image/png');
       pushToast(`Exported Page ${currentPageIndex + 1} as PNG`, 'success');
-    }, 'image/png');
-  }, [pages, currentPageIndex, sources, fileName, pushToast]);
+    } catch {
+      pushToast('Could not export this page as PNG', 'error');
+    }
+  }, [pages, currentPageIndex, sources, annotations, watermark, headerFooter, metadata, fileName, pushToast]);
 
   // Export Document Plain Text (.txt)
   const handleExportPlainText = useCallback(async () => {
@@ -892,6 +905,10 @@ export function App() {
     );
     const chunks: string[] = [];
     for (let i = 0; i < pages.length; i++) {
+      if (annotations.some(a => a.pageId === pages[i].id && a.kind === 'redact')) {
+        chunks.push(`--- Page ${i + 1} omitted due to redactions ---`);
+        continue;
+      }
       const spans = await extractPageTextSpans(pages[i], sources);
       const pageText = spans
         .filter((s) => !replacedIds.has(s.id))
