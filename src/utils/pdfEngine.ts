@@ -31,6 +31,14 @@ function getSharedPdfWorker(): pdfjsLib.PDFWorker {
   return sharedPdfWorker;
 }
 
+if (typeof window !== 'undefined') {
+  try {
+    getSharedPdfWorker();
+  } catch {
+    // Ignore worker pre-warm errors in non-browser contexts
+  }
+}
+
 export interface LoadedPdfSource {
   sourceId: string;
   bytes: Uint8Array;
@@ -133,7 +141,7 @@ export function getEffectivePageDimensions(page: ManagedPage): { width: number; 
     w = w * page.crop.width;
     h = h * page.crop.height;
   }
-  return { width: Math.max(72, w), height: Math.max(72, h) };
+  return { width: Math.max(12, w), height: Math.max(12, h) };
 }
 
 export async function loadPdfSource(
@@ -258,8 +266,8 @@ export async function renderManagedPageToCanvas(
   if (page.crop) {
     const cropX = page.crop.x * fullViewport.width;
     const cropY = page.crop.y * fullViewport.height;
-    const cropW = Math.max(20, Math.floor(page.crop.width * fullViewport.width));
-    const cropH = Math.max(20, Math.floor(page.crop.height * fullViewport.height));
+    const cropW = Math.max(4, Math.floor(page.crop.width * fullViewport.width));
+    const cropH = Math.max(4, Math.floor(page.crop.height * fullViewport.height));
 
     canvas.width = cropW;
     canvas.height = cropH;
@@ -357,10 +365,10 @@ async function readPageTextSpans(
     if (!str || !str.trim()) return;
 
     const tx = pdfjsLib.Util.transform(viewport.transform, rawItem.transform);
-    const fontHeight = Math.max(5.5, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]));
+    const fontHeight = Math.max(3, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]));
     const left = tx[4];
     const top = tx[5] - fontHeight * 0.85;
-    const width = Math.max(fontHeight * 0.45, rawItem.width || str.length * fontHeight * 0.52);
+    const width = Math.max(fontHeight * 0.25, rawItem.width || str.length * fontHeight * 0.52);
     const height = fontHeight * 1.18;
 
     let normX = left / viewport.width;
@@ -802,8 +810,8 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
     // Draw each annotation on this page
     for (const ann of pageAnnotations) {
       const boxX = ann.x * pageW;
-      const boxW = Math.max(4, ann.width * pageW);
-      const boxH = Math.max(4, ann.height * pageH);
+      const boxW = Math.max(1, ann.width * pageW);
+      const boxH = Math.max(1, ann.height * pageH);
       const boxY = pageH - ann.y * pageH - boxH;
       const col = hexToRgbNormalized(ann.color || '#000000');
 
@@ -817,10 +825,11 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
           opacity: ann.opacity ?? 0.36,
         });
       } else if (ann.kind === 'underline') {
+        const lineY = boxY + Math.min(1, boxH * 0.2);
         pdfPage.drawLine({
-          start: { x: boxX, y: boxY + 2 },
-          end: { x: boxX + boxW, y: boxY + 2 },
-          thickness: ann.strokeWidth || 1.8,
+          start: { x: boxX, y: lineY },
+          end: { x: boxX + boxW, y: lineY },
+          thickness: Math.min(Math.max(1, boxH), ann.strokeWidth || 1.8),
           color: rgb(col.r, col.g, col.b),
           opacity: ann.opacity ?? 0.9,
         });
@@ -828,7 +837,7 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
         pdfPage.drawLine({
           start: { x: boxX, y: boxY + boxH * 0.5 },
           end: { x: boxX + boxW, y: boxY + boxH * 0.5 },
-          thickness: ann.strokeWidth || 1.8,
+          thickness: Math.min(Math.max(1, boxH), ann.strokeWidth || 1.8),
           color: rgb(col.r, col.g, col.b),
           opacity: ann.opacity ?? 0.9,
         });
@@ -847,6 +856,7 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
         }
       } else if (ann.kind === 'shape') {
         const strokeW = ann.strokeWidth ?? 2;
+        const clampedBorderW = Math.min(strokeW, Math.max(0.5, Math.min(boxW, boxH) / 2));
         const hasFill = Boolean(ann.fillColor && ann.fillColor !== 'transparent');
         const fillRgb = ann.fillColor ? hexToRgbNormalized(ann.fillColor) : null;
 
@@ -857,7 +867,7 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
             width: boxW,
             height: boxH,
             borderColor: rgb(col.r, col.g, col.b),
-            borderWidth: strokeW,
+            borderWidth: clampedBorderW,
             color: hasFill && fillRgb ? rgb(fillRgb.r, fillRgb.g, fillRgb.b) : undefined,
             opacity: hasFill ? (ann.opacity ?? 0.25) : undefined,
             borderOpacity: ann.opacity ?? 1,
@@ -869,7 +879,7 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
             xScale: boxW / 2,
             yScale: boxH / 2,
             borderColor: rgb(col.r, col.g, col.b),
-            borderWidth: strokeW,
+            borderWidth: clampedBorderW,
             color: hasFill && fillRgb ? rgb(fillRgb.r, fillRgb.g, fillRgb.b) : undefined,
             opacity: hasFill ? (ann.opacity ?? 0.25) : undefined,
             borderOpacity: ann.opacity ?? 1,
@@ -891,8 +901,9 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
           });
 
           if (ann.shapeKind === 'arrow') {
+            const segLen = Math.hypot(ex - sx, ey - sy);
             const angle = Math.atan2(ey - sy, ex - sx);
-            const headLen = Math.max(8, strokeW * 4);
+            const headLen = Math.min(Math.max(2, segLen * 0.65), Math.max(6, strokeW * 4));
             const a1 = angle - Math.PI / 6;
             const a2 = angle + Math.PI / 6;
             pdfPage.drawLine({
@@ -1003,10 +1014,10 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
         if (ann.fillColor && ann.fillColor !== 'transparent') {
           const bg = hexToRgbNormalized(ann.fillColor);
           pdfPage.drawRectangle({
-            x: boxX - 1,
-            y: boxY - 1,
-            width: boxW + 2,
-            height: boxH + 2,
+            x: boxX,
+            y: boxY,
+            width: boxW,
+            height: boxH,
             color: rgb(bg.r, bg.g, bg.b),
             opacity: 1,
           });
@@ -1021,35 +1032,41 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
 
           // Vector checkmark / cross shortcut
           if (content.trim() === '✓') {
-            const s = Math.min(boxW, boxH) * 0.72;
-            const cx = boxX + 3;
+            const minDim = Math.min(boxW, boxH);
+            const s = minDim * 0.72;
+            const pad = Math.min(3, minDim * 0.14);
+            const cx = boxX + pad;
             const cy = boxY + boxH * 0.45;
+            const thick = Math.max(0.8, Math.min(2.2, minDim * 0.16));
             pdfPage.drawLine({
               start: { x: cx, y: cy },
               end: { x: cx + s * 0.35, y: cy - s * 0.32 },
-              thickness: 2.2,
+              thickness: thick,
               color: rgb(col.r, col.g, col.b),
             });
             pdfPage.drawLine({
               start: { x: cx + s * 0.35, y: cy - s * 0.32 },
               end: { x: cx + s, y: cy + s * 0.48 },
-              thickness: 2.2,
+              thickness: thick,
               color: rgb(col.r, col.g, col.b),
             });
           } else if (content.trim() === '✕') {
-            const s = Math.min(boxW, boxH) * 0.65;
-            const cx = boxX + 3;
-            const cy = boxY + 3;
+            const minDim = Math.min(boxW, boxH);
+            const s = minDim * 0.68;
+            const pad = Math.min(3, minDim * 0.16);
+            const cx = boxX + pad;
+            const cy = boxY + pad;
+            const thick = Math.max(0.8, Math.min(2.1, minDim * 0.16));
             pdfPage.drawLine({
               start: { x: cx, y: cy },
               end: { x: cx + s, y: cy + s },
-              thickness: 2.1,
+              thickness: thick,
               color: rgb(col.r, col.g, col.b),
             });
             pdfPage.drawLine({
               start: { x: cx, y: cy + s },
               end: { x: cx + s, y: cy },
-              thickness: 2.1,
+              thickness: thick,
               color: rgb(col.r, col.g, col.b),
             });
           } else if (!isWinAnsiSafe(content)) {
@@ -1074,15 +1091,17 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
             });
           } else {
             const pdfFont = selectFont(ann.fontFamily, weight, style);
-            const lines = wrapTextLines(content, pdfFont, fontSize, Math.max(20, boxW - 4));
+            const padX = boxW < 14 ? 0.5 : 2;
+            const padY = boxH < 12 ? 0 : 1;
+            const lines = wrapTextLines(content, pdfFont, fontSize, Math.max(3, boxW - padX * 2));
             const lineHeight = fontSize * 1.26;
             lines.forEach((line, idx) => {
               const lineWidth = pdfFont.widthOfTextAtSize(line, fontSize);
-              let textX = boxX + 2;
+              let textX = boxX + padX;
               if (align === 'center') textX = boxX + Math.max(0, (boxW - lineWidth) / 2);
-              if (align === 'right') textX = boxX + Math.max(0, boxW - lineWidth - 2);
-              const textY = boxY + boxH - fontSize - idx * lineHeight - 1;
-              if (textY >= boxY - fontSize * 0.5) {
+              if (align === 'right') textX = boxX + Math.max(0, boxW - lineWidth - padX);
+              const textY = boxY + boxH - fontSize - idx * lineHeight - padY;
+              if (textY >= boxY - fontSize * 0.6) {
                 pdfPage.drawText(line, {
                   x: textX,
                   y: textY,
@@ -1112,20 +1131,21 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
           width: boxW,
           height: boxH,
           borderColor: rgb(col.r, col.g, col.b),
-          borderWidth: 2.2,
+          borderWidth: Math.max(0.8, Math.min(2.2, Math.min(boxW, boxH) * 0.12)),
           color: rgb(1, 1, 1),
           opacity: 0.78,
           borderOpacity: ann.opacity ?? 0.92,
         });
         const stampFont = fonts.Helvetica.bold;
-        let sz = Math.min(18, boxH * 0.52);
-        while (sz > 7 && stampFont.widthOfTextAtSize(label, sz) > boxW - 10) {
-          sz -= 1;
+        let sz = Math.max(2.5, Math.min(18, boxH * 0.52));
+        const maxLabelW = Math.max(2, boxW - Math.min(10, boxW * 0.18));
+        while (sz > 2.5 && stampFont.widthOfTextAtSize(label, sz) > maxLabelW) {
+          sz -= 0.5;
         }
         const tw = stampFont.widthOfTextAtSize(label, sz);
         pdfPage.drawText(label, {
-          x: boxX + Math.max(4, (boxW - tw) / 2),
-          y: boxY + (boxH - sz) / 2 + 1,
+          x: boxX + Math.max(1, (boxW - tw) / 2),
+          y: boxY + Math.max(0.5, (boxH - sz) / 2 + sz * 0.08),
           size: sz,
           font: stampFont,
           color: rgb(col.r, col.g, col.b),
@@ -1140,21 +1160,26 @@ export async function exportEditedPdfBytes(params: ExportOptions): Promise<Uint8
           height: boxH,
           color: rgb(col.r, col.g, col.b),
           borderColor: rgb(0.55, 0.42, 0.02),
-          borderWidth: 0.9,
+          borderWidth: Math.min(0.9, Math.min(boxW, boxH) * 0.12),
           opacity: 0.95,
         });
-        pdfPage.drawLine({
-          start: { x: boxX + 4, y: boxY + boxH * 0.65 },
-          end: { x: boxX + boxW - 4, y: boxY + boxH * 0.65 },
-          thickness: 1.2,
-          color: rgb(0.25, 0.2, 0.02),
-        });
-        pdfPage.drawLine({
-          start: { x: boxX + 4, y: boxY + boxH * 0.4 },
-          end: { x: boxX + boxW - 7, y: boxY + boxH * 0.4 },
-          thickness: 1.2,
-          color: rgb(0.25, 0.2, 0.02),
-        });
+        if (boxW >= 6 && boxH >= 6) {
+          const insetX = Math.min(4, boxW * 0.2);
+          const insetRight2 = Math.min(7, boxW * 0.35);
+          const lineThick = Math.max(0.5, Math.min(1.2, boxH * 0.08));
+          pdfPage.drawLine({
+            start: { x: boxX + insetX, y: boxY + boxH * 0.65 },
+            end: { x: boxX + boxW - insetX, y: boxY + boxH * 0.65 },
+            thickness: lineThick,
+            color: rgb(0.25, 0.2, 0.02),
+          });
+          pdfPage.drawLine({
+            start: { x: boxX + insetX, y: boxY + boxH * 0.4 },
+            end: { x: boxX + Math.max(insetX + 1, boxW - insetRight2), y: boxY + boxH * 0.4 },
+            thickness: lineThick,
+            color: rgb(0.25, 0.2, 0.02),
+          });
+        }
       } else if ((ann.kind === 'image' || ann.kind === 'signature') && ann.dataUrl) {
         try {
           const isJpeg =

@@ -412,6 +412,9 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
   // Global window listeners for moving/resizing annotations smoothly
   useEffect(() => {
+    const minW = Math.min(0.02, 1.5 / Math.max(72, dims.width));
+    const minH = Math.min(0.02, 1.5 / Math.max(72, dims.height));
+
     const onWinMove = (e: PointerEvent) => {
       const state = interactionRef.current;
       const el = shellRef.current;
@@ -433,7 +436,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         };
         const start = state.mode === 'startPoint' ? moved : ann.startPoint!;
         const end = state.mode === 'endPoint' ? moved : ann.endPoint!;
-        if (Math.hypot(start.x - end.x, start.y - end.y) >= 0.005) {
+        if (Math.hypot((start.x - end.x) * dims.width, (start.y - end.y) * dims.height) >= 1.5) {
           onUpdateAnnotation(ann.id, lineBounds(start, end), false);
         }
       } else if (state.mode === 'move') {
@@ -447,22 +450,21 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         let ny = ann.y;
         let nw = ann.width;
         let nh = ann.height;
-        const minSize = 0.018;
 
         if (state.dir.includes('e')) {
-          nw = Math.max(minSize, Math.min(1 - nx, ann.width + dx));
+          nw = Math.max(minW, Math.min(1 - nx, ann.width + dx));
         }
         if (state.dir.includes('s')) {
-          nh = Math.max(minSize, Math.min(1 - ny, ann.height + dy));
+          nh = Math.max(minH, Math.min(1 - ny, ann.height + dy));
         }
         if (state.dir.includes('w')) {
-          const maxShift = ann.width - minSize;
+          const maxShift = ann.width - minW;
           const shift = Math.max(-ann.x, Math.min(maxShift, dx));
           nx = ann.x + shift;
           nw = ann.width - shift;
         }
         if (state.dir.includes('n')) {
-          const maxShift = ann.height - minSize;
+          const maxShift = ann.height - minH;
           const shift = Math.max(-ann.y, Math.min(maxShift, dy));
           ny = ann.y + shift;
           nh = ann.height - shift;
@@ -490,7 +492,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       window.removeEventListener('pointerup', onWinUp);
       window.removeEventListener('pointercancel', onWinUp);
     };
-  }, [onUpdateAnnotation]);
+  }, [onUpdateAnnotation, dims.width, dims.height]);
 
   const handleEditDetectedSpan = (span: DetectedTextSpan) => {
     const { textColor, bgColor } = sampleSpanColorsFromCanvas(canvasRef.current, span);
@@ -569,14 +571,16 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     // Point-and-click placement tools
     if (activeTool === 'addText') {
       const id = generateId('ann');
+      const placeX = Math.max(0, Math.min(0.96, pt.x));
+      const placeY = Math.max(0, Math.min(0.97, pt.y));
       const newText: PdfAnnotation = {
         id,
         pageId: page.id,
         kind: 'text',
-        x: Math.min(0.82, pt.x),
-        y: Math.min(0.92, pt.y),
-        width: 0.28,
-        height: 0.055,
+        x: placeX,
+        y: placeY,
+        width: Math.max(0.04, Math.min(0.28, 1 - placeX)),
+        height: Math.max(0.025, Math.min(0.055, 1 - placeY)),
         color: defaultStyle.color,
         fillColor: 'transparent',
         opacity: 1,
@@ -595,15 +599,17 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
     if (activeTool === 'sticky') {
       const id = generateId('ann');
+      const pinW = 0.042;
+      const pinH = 0.034;
       onAddAnnotation(
         {
           id,
           pageId: page.id,
           kind: 'sticky',
-          x: Math.min(0.93, pt.x),
-          y: Math.min(0.93, pt.y),
-          width: 0.042,
-          height: 0.034,
+          x: Math.max(0, Math.min(1 - pinW, pt.x)),
+          y: Math.max(0, Math.min(1 - pinH, pt.y)),
+          width: pinW,
+          height: pinH,
           color: '#ffd43b',
           opacity: 1,
           text: '',
@@ -626,15 +632,17 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         REVIEWED: '#0a4d8c',
         VOID: '#b80f00',
       };
+      const stampW = 0.22;
+      const stampH = 0.055;
       onAddAnnotation(
         {
           id: generateId('ann'),
           pageId: page.id,
           kind: 'stamp',
-          x: Math.min(0.75, Math.max(0.02, pt.x - 0.11)),
-          y: Math.min(0.92, Math.max(0.02, pt.y - 0.025)),
-          width: 0.22,
-          height: 0.055,
+          x: Math.max(0, Math.min(1 - stampW, pt.x - stampW / 2)),
+          y: Math.max(0, Math.min(1 - stampH, pt.y - stampH / 2)),
+          width: stampW,
+          height: stampH,
           color: stampColors[defaultStyle.stampLabel] || defaultStyle.color,
           opacity: 0.95,
           text: defaultStyle.stampLabel,
@@ -656,15 +664,17 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                 month: 'short',
                 day: 'numeric',
               });
+      const symW = isDate ? 0.18 : 0.04;
+      const symH = 0.032;
       onAddAnnotation(
         {
           id: generateId('ann'),
           pageId: page.id,
           kind: 'text',
-          x: Math.min(0.86, pt.x - 0.01),
-          y: Math.min(0.94, pt.y - 0.012),
-          width: isDate ? 0.18 : 0.04,
-          height: 0.032,
+          x: Math.max(0, Math.min(1 - symW, pt.x - (isDate ? 0.01 : symW * 0.3))),
+          y: Math.max(0, Math.min(1 - symH, pt.y - symH * 0.35)),
+          width: symW,
+          height: symH,
           color: defaultStyle.color,
           fillColor: 'transparent',
           opacity: 1,
@@ -684,6 +694,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       activeTool === 'formDropdown'
     ) {
       const isCheck = activeTool === 'formCheckbox';
+      const fieldW = isCheck ? 0.032 : 0.24;
+      const fieldH = isCheck ? 0.025 : 0.036;
       onAddAnnotation(
         {
           id: generateId('ann'),
@@ -701,10 +713,10 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             activeTool === 'formDropdown'
               ? ['Approved', 'Pending Review', 'Requires Revision']
               : undefined,
-          x: Math.min(0.8, pt.x),
-          y: Math.min(0.94, pt.y),
-          width: isCheck ? 0.032 : 0.24,
-          height: isCheck ? 0.025 : 0.036,
+          x: Math.max(0, Math.min(1 - fieldW, pt.x)),
+          y: Math.max(0, Math.min(1 - fieldH, pt.y)),
+          width: fieldW,
+          height: fieldH,
           color: '#0265dc',
           opacity: 1,
         },
@@ -724,6 +736,9 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   };
 
   const handleSurfacePointerUp = () => {
+    const minW = Math.min(0.02, 1.5 / Math.max(72, dims.width));
+    const minH = Math.min(0.02, 1.5 / Math.max(72, dims.height));
+
     if (draftPoints) {
       if (draftPoints.length > 1) {
         const xs = draftPoints.map((p) => p.x);
@@ -739,8 +754,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             kind: 'draw',
             x: minX,
             y: minY,
-            width: Math.max(0.015, maxX - minX),
-            height: Math.max(0.015, maxY - minY),
+            width: Math.max(minW, maxX - minX),
+            height: Math.max(minH, maxY - minY),
             points: draftPoints,
             color: defaultStyle.color,
             strokeWidth: defaultStyle.strokeWidth,
@@ -762,14 +777,16 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       const endPoint = { x: draftBox.curX, y: draftBox.curY };
       setDraftBox(null);
 
-      if (w < 0.01 && h < 0.01) return;
+      if (Math.hypot(w * dims.width, h * dims.height) < 2) return;
 
       if (activeTool === 'crop') {
+        const minCropW = Math.min(0.08, 12 / Math.max(72, dims.width));
+        const minCropH = Math.min(0.08, 12 / Math.max(72, dims.height));
         setPendingCrop({
           x: minX,
           y: minY,
-          width: Math.max(0.08, w),
-          height: Math.max(0.08, h),
+          width: Math.min(1 - minX, Math.max(minCropW, w)),
+          height: Math.min(1 - minY, Math.max(minCropH, h)),
         });
         return;
       }
@@ -786,11 +803,11 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             kind: activeTool,
             x: minX,
             y: minY,
-            width: Math.max(0.03, w),
-            height: Math.max(0.016, h),
+            width: Math.max(minW, w),
+            height: Math.max(minH, h),
             color: activeTool === 'highlight' ? '#ffdf2b' : defaultStyle.color,
             opacity: activeTool === 'highlight' ? 0.38 : 0.92,
-            strokeWidth: 2,
+            strokeWidth: defaultStyle.strokeWidth || 2,
           },
           false
         );
@@ -805,8 +822,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             kind: 'redact',
             x: minX,
             y: minY,
-            width: Math.max(0.04, w),
-            height: Math.max(0.02, h),
+            width: Math.max(minW, w),
+            height: Math.max(minH, h),
             color: '#000000',
             opacity: 1,
             redactionApplied: false,
@@ -831,8 +848,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             shapeKind: activeTool,
             x: minX,
             y: minY,
-            width: Math.max(0.015, w),
-            height: Math.max(0.015, h),
+            width: Math.max(minW, w),
+            height: Math.max(minH, h),
             ...(activeTool === 'line' || activeTool === 'arrow'
               ? lineBounds(startPoint, endPoint) : {}),
             color: defaultStyle.color,
@@ -1357,6 +1374,16 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                 ? 'var(--font-mono)'
                 : 'var(--font-sans)';
 
+          const annPxW = ann.width * displayWidth;
+          const annPxH = ann.height * displayHeight;
+          const visibleResizeDirs = resizeDirs.filter((dir) => {
+            if ((dir === 'e' || dir === 'w') && annPxH < 14) return false;
+            if ((dir === 'n' || dir === 's') && annPxW < 14) return false;
+            return true;
+          });
+          const flipToolbarBelow = ann.y * displayHeight < 36;
+          const flipPopoverLeft = ann.x > 0.62;
+
           return (
             <div
               key={ann.id}
@@ -1381,6 +1408,11 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
               {isSelected && (
                 <div
                   className="ann-mini-toolbar"
+                  style={
+                    flipToolbarBelow
+                      ? { bottom: 'auto', top: 'calc(100% + 10px)' }
+                      : undefined
+                  }
                   onPointerDown={(e) => e.stopPropagation()}
                 >
                   {ann.kind === 'redact' && !ann.redactionApplied && (
@@ -1415,7 +1447,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                 </div>
               )}
 
-              {/* 8 Resize Handles when Selected */}
+              {/* Resize Handles when Selected (auto-decluttered on ultra-thin shapes) */}
               {isSelected && isLine && (['startPoint', 'endPoint'] as const).map(key => {
                 const pt = ann[key];
                 return pt && (
@@ -1426,8 +1458,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                 );
               })}
               {isSelected && !isLine &&
-                ann.kind !== 'sticky' &&
-                resizeDirs.map((dir) => (
+                visibleResizeDirs.map((dir) => (
                   <span
                     key={dir}
                     className={`resize-handle ${dir}`}
@@ -1462,6 +1493,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                         onUpdateAnnotation(ann.id, {}, true);
                       }}
                       style={{
+                        padding: annPxH < 16 || annPxW < 20 ? '0 1px' : '2px 4px',
                         fontFamily: cssFontFamily,
                         fontSize: (ann.fontSize || 12) * zoom,
                         fontWeight: ann.fontWeight || 'normal',
@@ -1476,11 +1508,11 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                       style={{
                         width: '100%',
                         height: '100%',
-                        padding: '2px 4px',
+                        padding: annPxH < 16 || annPxW < 20 ? '0 1px' : '2px 4px',
                         whiteSpace: 'pre-wrap',
                         wordBreak: 'break-word',
                         overflow: 'hidden',
-                        lineHeight: 1.26,
+                        lineHeight: annPxH < (ann.fontSize || 12) * zoom * 1.25 ? 1 : 1.26,
                         fontFamily: cssFontFamily,
                         fontSize: (ann.fontSize || 12) * zoom,
                         fontWeight: ann.fontWeight || 'normal',
@@ -1505,7 +1537,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                     background: ann.color,
                     opacity: ann.opacity ?? 0.38,
                     mixBlendMode: 'multiply',
-                    borderRadius: 2,
+                    borderRadius: Math.min(2, annPxH / 2),
                   }}
                 />
               )}
@@ -1514,7 +1546,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                   style={{
                     width: '100%',
                     height: '100%',
-                    borderBottom: `${Math.max(2, 2 * zoom)}px solid ${ann.color}`,
+                    borderBottom: `${Math.max(0.75, Math.min(annPxH, (ann.strokeWidth || 1.8) * zoom))}px solid ${ann.color}`,
+                    opacity: ann.opacity ?? 0.92,
                   }}
                 />
               )}
@@ -1522,8 +1555,9 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                 <div
                   style={{
                     width: '100%',
-                    height: '52%',
-                    borderBottom: `${Math.max(2, 2 * zoom)}px solid ${ann.color}`,
+                    height: `${Math.max(50, Math.min(100, 52))}%`,
+                    borderBottom: `${Math.max(0.75, Math.min(annPxH, (ann.strokeWidth || 1.8) * zoom))}px solid ${ann.color}`,
+                    opacity: ann.opacity ?? 0.92,
                   }}
                 />
               )}
@@ -1535,12 +1569,15 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                     style={{
                       width: '100%',
                       height: '100%',
-                      border: `${(ann.strokeWidth || 2) * zoom}px solid ${ann.color}`,
+                      border: `${Math.min(
+                        (ann.strokeWidth || 2) * zoom,
+                        Math.max(0.5, Math.min(annPxW, annPxH) / 2)
+                      )}px solid ${ann.color}`,
                       background:
                         ann.fillColor && ann.fillColor !== 'transparent'
                           ? ann.fillColor
                           : 'transparent',
-                      borderRadius: ann.shapeKind === 'ellipse' ? '50%' : 2,
+                      borderRadius: ann.shapeKind === 'ellipse' ? '50%' : Math.min(2, Math.min(annPxW, annPxH) / 2),
                       opacity: ann.opacity ?? 1,
                     }}
                   />
@@ -1558,12 +1595,20 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                       onUpdateAnnotation(ann.id, { isOpen: !ann.isOpen }, false);
                     }}
                   >
-                    <MessageSquare size={14} color="#3b2f00" />
+                    <MessageSquare
+                      size={Math.max(8, Math.min(18, Math.round(Math.min(annPxW, annPxH) * 0.6)))}
+                      color="#3b2f00"
+                    />
                   </div>
 
                   {ann.isOpen && (
                     <div
                       className="sticky-popover"
+                      style={
+                        flipPopoverLeft
+                          ? { left: 'auto', right: 'calc(100% + 8px)' }
+                          : undefined
+                      }
                       onPointerDown={(e) => e.stopPropagation()}
                     >
                       <div className="sticky-popover-header">
@@ -1600,7 +1645,16 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                   className="stamp-badge"
                   style={{
                     color: ann.color,
-                    fontSize: Math.max(9, 13 * zoom),
+                    borderWidth: `${Math.max(1, Math.min(2.5 * zoom, Math.min(annPxW, annPxH) * 0.12))}px`,
+                    padding: annPxH < 18 ? '0 2px' : '2px 6px',
+                    fontSize: Math.max(
+                      4,
+                      Math.min(
+                        18 * zoom,
+                        annPxH * 0.52,
+                        (annPxW * 1.45) / Math.max(3, (ann.text || 'APPROVED').length)
+                      )
+                    ),
                     opacity: ann.opacity ?? 0.94,
                   }}
                 >
@@ -1628,6 +1682,10 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
               {ann.kind === 'formField' && (
                 <div
                   className="form-widget-preview"
+                  style={{
+                    padding: ann.fieldType === 'checkbox' || annPxH < 16 ? 0 : '1px 5px',
+                    fontSize: Math.max(7, Math.min(12 * zoom, annPxH * 0.68)),
+                  }}
                   onPointerDown={(e) => {
                     if (isSelected) e.stopPropagation();
                   }}
@@ -1639,11 +1697,12 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                       onChange={(e) =>
                         onUpdateAnnotation(ann.id, { checked: e.target.checked }, true)
                       }
-                      style={{ width: '80%', height: '80%', cursor: 'pointer' }}
+                      style={{ width: '80%', height: '80%', margin: 'auto', cursor: 'pointer' }}
                     />
                   ) : ann.fieldType === 'dropdown' ? (
                     <select
                       value={ann.fieldValue || ''}
+                      style={{ fontSize: 'inherit' }}
                       onChange={(e) =>
                         onUpdateAnnotation(ann.id, { fieldValue: e.target.value }, true)
                       }
@@ -1658,6 +1717,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                     <input
                       type="text"
                       value={ann.fieldValue || ''}
+                      style={{ fontSize: 'inherit' }}
                       placeholder={ann.fieldName || 'Fillable field...'}
                       onChange={(e) =>
                         onUpdateAnnotation(ann.id, { fieldValue: e.target.value }, false)
@@ -1670,8 +1730,14 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
               {/* REDACTION AREA */}
               {ann.kind === 'redact' && (
-                <div className={`redaction-box ${ann.redactionApplied ? 'applied' : ''}`}>
-                  {ann.redactionLabel || 'REDACTED'}
+                <div
+                  className={`redaction-box ${ann.redactionApplied ? 'applied' : ''}`}
+                  style={{
+                    borderWidth: `${Math.min(1.5, Math.max(0.5, Math.min(annPxW, annPxH) / 3))}px`,
+                    fontSize: Math.max(6, Math.min(10 * zoom, annPxH * 0.55)),
+                  }}
+                >
+                  {annPxH >= 10 && annPxW >= 34 ? ann.redactionLabel || 'REDACTED' : ''}
                 </div>
               )}
             </div>

@@ -68,8 +68,8 @@ const WatermarkModalInner: React.FC<WatermarkModalProps> = ({
               <input
                 id="wm-size-input"
                 type="range"
-                min={20}
-                max={96}
+                min={6}
+                max={144}
                 value={draft.fontSize}
                 onChange={(e) => setDraft({ ...draft, fontSize: Number(e.target.value) })}
               />
@@ -83,7 +83,7 @@ const WatermarkModalInner: React.FC<WatermarkModalProps> = ({
                 id="wm-opacity-input"
                 type="range"
                 min={5}
-                max={80}
+                max={100}
                 value={Math.round(draft.opacity * 100)}
                 onChange={(e) => setDraft({ ...draft, opacity: Number(e.target.value) / 100 })}
               />
@@ -92,17 +92,16 @@ const WatermarkModalInner: React.FC<WatermarkModalProps> = ({
 
           <div className="form-grid-2">
             <div className="field-group">
-              <label htmlFor="wm-rotation-select">Rotation Angle</label>
-              <select
+              <label htmlFor="wm-rotation-select">Rotation Angle ({draft.rotation}°)</label>
+              <input
                 id="wm-rotation-select"
-                className="spectrum-input"
+                type="range"
+                min={-90}
+                max={90}
+                step={5}
                 value={draft.rotation}
                 onChange={(e) => setDraft({ ...draft, rotation: Number(e.target.value) })}
-              >
-                <option value={45}>Diagonal Up (+45°)</option>
-                <option value={-45}>Diagonal Down (-45°)</option>
-                <option value={0}>Horizontal (0°)</option>
-              </select>
+              />
             </div>
 
             <div className="field-group">
@@ -301,11 +300,17 @@ const HeaderFooterModalInner: React.FC<HeaderFooterModalProps> = ({
               <label>Font Size (pt)</label>
               <input
                 type="number"
-                min={7}
-                max={18}
+                min={4}
+                max={36}
+                step={0.5}
                 className="spectrum-input"
                 value={draft.fontSize}
-                onChange={(e) => setDraft({ ...draft, fontSize: Number(e.target.value) || 9.5 })}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (!Number.isNaN(val) && val > 0) {
+                    setDraft({ ...draft, fontSize: Math.min(36, val) });
+                  }
+                }}
               />
             </div>
             <div className="field-group">

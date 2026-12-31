@@ -1141,6 +1141,13 @@ button:disabled {
   cursor: move;
 }
 
+.ann-box::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  z-index: -1;
+}
+
 .ann-box.selected {
   z-index: 10;
   outline: 1.5px solid var(--spectrum-blue);
@@ -1162,19 +1169,19 @@ button:disabled {
   z-index: 12;
 }
 
-.resize-handle.nw { top: -5px; left: -5px; cursor: nwse-resize; }
-.resize-handle.n  { top: -5px; left: calc(50% - 4px); cursor: ns-resize; }
-.resize-handle.ne { top: -5px; right: -5px; cursor: nesw-resize; }
-.resize-handle.e  { top: calc(50% - 4px); right: -5px; cursor: ew-resize; }
-.resize-handle.se { bottom: -5px; right: -5px; cursor: nwse-resize; }
-.resize-handle.s  { bottom: -5px; left: calc(50% - 4px); cursor: ns-resize; }
-.resize-handle.sw { bottom: -5px; left: -5px; cursor: nesw-resize; }
-.resize-handle.w  { top: calc(50% - 4px); left: -5px; cursor: ew-resize; }
+.resize-handle.nw { top: -7px; left: -7px; cursor: nwse-resize; }
+.resize-handle.n  { top: -7px; left: calc(50% - 4px); cursor: ns-resize; }
+.resize-handle.ne { top: -7px; right: -7px; cursor: nesw-resize; }
+.resize-handle.e  { top: calc(50% - 4px); right: -7px; cursor: ew-resize; }
+.resize-handle.se { bottom: -7px; right: -7px; cursor: nwse-resize; }
+.resize-handle.s  { bottom: -7px; left: calc(50% - 4px); cursor: ns-resize; }
+.resize-handle.sw { bottom: -7px; left: -7px; cursor: nesw-resize; }
+.resize-handle.w  { top: calc(50% - 4px); left: -7px; cursor: ew-resize; }
 
 /* Floating Mini Action Toolbar above Selected Object */
 .ann-mini-toolbar {
   position: absolute;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 10px);
   left: 0;
   display: inline-flex;
   align-items: center;
@@ -1278,6 +1285,7 @@ button:disabled {
   align-items: center;
   justify-content: center;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
 }
 
 .sticky-popover {
@@ -1333,6 +1341,8 @@ button:disabled {
   text-align: center;
   padding: 2px 6px;
   background: rgba(255, 255, 255, 0.72);
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 /* Interactive Form Field Widget Preview */
@@ -1347,6 +1357,7 @@ button:disabled {
   align-items: center;
   gap: 5px;
   font-size: 12px;
+  overflow: hidden;
 }
 
 .form-widget-preview input[type='text'],
@@ -1379,6 +1390,8 @@ button:disabled {
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.06em;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .redaction-box.applied {

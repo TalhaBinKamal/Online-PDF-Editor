@@ -941,8 +941,8 @@ export function App() {
     const cur = pages[currentPageIndex] || pages[0];
     if (!vp || !cur) return;
     const dims = getEffectivePageDimensions(cur);
-    const available = Math.max(320, vp.clientWidth - 96);
-    const targetZoom = Math.max(0.4, Math.min(3, Math.round((available / dims.width) * 100) / 100));
+    const available = Math.max(200, vp.clientWidth - 96);
+    const targetZoom = Math.max(0.25, Math.min(4, Math.round((available / dims.width) * 100) / 100));
     setZoom(targetZoom);
   }, [pages, currentPageIndex]);
 
@@ -1000,6 +1000,10 @@ export function App() {
         setActiveTool('pan');
       } else if (e.key.toLowerCase() === 't') {
         setActiveTool('addText');
+      } else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) {
+        setZoom((z) => Math.min(4, Math.round((z + 0.15) * 100) / 100));
+      } else if (e.key === '-' && !e.ctrlKey && !e.metaKey) {
+        setZoom((z) => Math.max(0.25, Math.round((z - 0.15) * 100) / 100));
       }
     };
 
@@ -1358,7 +1362,7 @@ export function App() {
                     className="dropdown-item"
                     onClick={() => {
                       setOpenMenu(null);
-                      setZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100));
+                      setZoom((z) => Math.min(4, Math.round((z + 0.25) * 100) / 100));
                     }}
                   >
                     <span className="dropdown-item-left">Zoom In</span>
@@ -1369,7 +1373,7 @@ export function App() {
                     className="dropdown-item"
                     onClick={() => {
                       setOpenMenu(null);
-                      setZoom((z) => Math.max(0.4, Math.round((z - 0.25) * 100) / 100));
+                      setZoom((z) => Math.max(0.25, Math.round((z - 0.25) * 100) / 100));
                     }}
                   >
                     <span className="dropdown-item-left">Zoom Out</span>
@@ -1741,14 +1745,24 @@ export function App() {
                   <input
                     id="fmt-font-size"
                     type="number"
-                    min={7}
-                    max={72}
+                    min={3}
+                    max={144}
+                    step={0.5}
                     className="spectrum-number"
-                    style={{ width: 56 }}
+                    style={{ width: 60 }}
                     value={effectiveFontSize}
-                    onChange={(e) =>
-                      applyStyleChange({ fontSize: Math.max(7, Number(e.target.value) || 12) })
-                    }
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      if (!Number.isNaN(raw) && raw > 0) {
+                        applyStyleChange({ fontSize: Math.max(1, Math.min(144, raw)) });
+                      }
+                    }}
+                    onBlur={(e) => {
+                      const raw = Number(e.target.value);
+                      if (Number.isNaN(raw) || raw < 3) {
+                        applyStyleChange({ fontSize: 3 });
+                      }
+                    }}
                     aria-label="Font size"
                   />
 
@@ -1850,11 +1864,14 @@ export function App() {
                     onChange={e => {
                       const shapeKind = e.target.value as PdfAnnotation['shapeKind'];
                       const { x, y, width, height, startPoint, endPoint } = selectedAnnotation;
+                      const wasLine =
+                        selectedAnnotation.shapeKind === 'line' ||
+                        selectedAnnotation.shapeKind === 'arrow';
                       const line = shapeKind === 'line' || shapeKind === 'arrow';
                       applyStyleChange({
                         shapeKind,
-                        width: line ? width : Math.max(width, Math.min(0.05, 1 - x)),
-                        height: line ? height : Math.max(height, Math.min(0.05, 1 - y)),
+                        width: !line && wasLine && width < 0.0005 ? Math.min(0.025, 1 - x) : width,
+                        height: !line && wasLine && height < 0.0005 ? Math.min(0.025, 1 - y) : height,
                         startPoint: line ? startPoint ?? { x, y } : undefined,
                         endPoint: line ? endPoint ?? { x: x + width, y: y + height } : undefined,
                       });
@@ -1900,22 +1917,27 @@ export function App() {
                 />
               </div>
 
-              {/* Stroke width & Opacity for pen/shapes */}
+              {/* Stroke width & Opacity for pen/shapes/markup lines */}
               {(activeTool === 'draw' ||
                 activeTool === 'rect' ||
                 activeTool === 'ellipse' ||
                 activeTool === 'line' ||
                 activeTool === 'arrow' ||
+                activeTool === 'underline' ||
+                activeTool === 'strikethrough' ||
                 selectedAnnotation?.kind === 'draw' ||
-                selectedAnnotation?.kind === 'shape') && (
+                selectedAnnotation?.kind === 'shape' ||
+                selectedAnnotation?.kind === 'underline' ||
+                selectedAnnotation?.kind === 'strikethrough') && (
                 <>
                   <div className="topbar-divider" />
                   <label className="range-inline">
                     Stroke
                     <input
                       type="range"
-                      min={1}
-                      max={12}
+                      min={0.5}
+                      max={24}
+                      step={0.5}
                       value={effectiveStrokeW}
                       onChange={(e) =>
                         applyStyleChange({ strokeWidth: Number(e.target.value) })
@@ -1929,7 +1951,7 @@ export function App() {
                 Opacity
                 <input
                   type="range"
-                  min={15}
+                  min={5}
                   max={100}
                   value={Math.round(effectiveOpacity * 100)}
                   onChange={(e) =>
@@ -2119,7 +2141,7 @@ export function App() {
                 type="button"
                 className="icon-btn"
                 style={{ width: 26, height: 26 }}
-                onClick={() => setZoom((z) => Math.max(0.4, Math.round((z - 0.15) * 100) / 100))}
+                onClick={() => setZoom((z) => Math.max(0.25, Math.round((z - 0.15) * 100) / 100))}
                 title="Zoom Out"
               >
                 <Minus size={14} />
@@ -2132,6 +2154,14 @@ export function App() {
                 onChange={(e) => setZoom(Number(e.target.value) / 100)}
                 aria-label="Zoom percentage"
               >
+                {![25, 50, 75, 100, 115, 125, 150, 200, 300, 400].includes(
+                  Math.round(zoom * 100)
+                ) && (
+                  <option value={String(Math.round(zoom * 100))}>
+                    {Math.round(zoom * 100)}%
+                  </option>
+                )}
+                <option value="25">25%</option>
                 <option value="50">50%</option>
                 <option value="75">75%</option>
                 <option value="100">100%</option>
@@ -2140,6 +2170,7 @@ export function App() {
                 <option value="150">150%</option>
                 <option value="200">200%</option>
                 <option value="300">300%</option>
+                <option value="400">400%</option>
               </select>
 
               <button
@@ -2147,7 +2178,7 @@ export function App() {
                 type="button"
                 className="icon-btn"
                 style={{ width: 26, height: 26 }}
-                onClick={() => setZoom((z) => Math.min(3, Math.round((z + 0.15) * 100) / 100))}
+                onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.15) * 100) / 100))}
                 title="Zoom In"
               >
                 <Plus size={14} />
