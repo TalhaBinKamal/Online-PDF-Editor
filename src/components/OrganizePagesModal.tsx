@@ -15,11 +15,13 @@ import {
   X,
 } from 'lucide-react';
 import type { ManagedPage } from '../types/pdf';
-import { parsePageRangeExpression } from '../utils/pdfEngine';
+import { parsePageRangeExpression, type LoadedPdfSource } from '../utils/pdfEngine';
+import { PageThumbnail } from './PageThumbnail';
 
 interface OrganizePagesModalProps {
   isOpen: boolean;
   pages: ManagedPage[];
+  sources: Record<string, LoadedPdfSource>;
   onClose: () => void;
   onRotatePages: (pageIds: string[], delta: 90 | -90) => void;
   onMovePage: (pageId: string, direction: -1 | 1) => void;
@@ -33,6 +35,7 @@ interface OrganizePagesModalProps {
 export const OrganizePagesModal: React.FC<OrganizePagesModalProps> = ({
   isOpen,
   pages,
+  sources,
   onClose,
   onRotatePages,
   onMovePage,
@@ -205,7 +208,7 @@ export const OrganizePagesModal: React.FC<OrganizePagesModalProps> = ({
               marginBottom: 18,
             }}
           >
-            <Scissors size={16} style={{ color: 'var(--acrobat-red)' }} />
+            <Scissors size={16} style={{ color: 'var(--brand)' }} />
             <span style={{ fontWeight: 600, fontSize: 12.5 }}>Split / Extract by Range:</span>
             <input
               id="org-split-range-input"
@@ -260,11 +263,7 @@ export const OrganizePagesModal: React.FC<OrganizePagesModalProps> = ({
                   </div>
 
                   <div className="organize-thumb-box">
-                    {page.thumbnailUrl ? (
-                      <img src={page.thumbnailUrl} alt={`Page ${index + 1}`} />
-                    ) : (
-                      <span style={{ color: '#888', fontSize: 11 }}>Page {index + 1}</span>
-                    )}
+                    <PageThumbnail page={page} sources={sources} pageNumber={index + 1} />
                   </div>
 
                   <div

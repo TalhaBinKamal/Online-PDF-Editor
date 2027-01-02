@@ -22,6 +22,23 @@ interface FontMetrics {
   unitScale: number;
   isMonospace: boolean;
   isSerif: boolean;
+  /** Character code to text, parsed only when reading glyphs */
+  unicode?: Map<number, string>;
+  winAnsi?: boolean;
+}
+
+export interface PageGlyph {
+  /** Glyph midpoint on the baseline, in PDF user space */
+  x: number;
+  y: number;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  /** Undefined when the font gives no way to tell which letter this is */
+  text: string | undefined;
+  /** Set when the file states the real text for a group of glyphs */
+  actual?: { text: string };
 }
 
 interface GraphicsState {
@@ -41,7 +58,7 @@ type Token =
   | { kind: 'string'; bytes: Uint8Array; start: number; end: number }
   | { kind: 'name'; value: string; start: number; end: number }
   | { kind: 'array'; items: Token[]; start: number; end: number }
-  | { kind: 'dict'; start: number; end: number }
+  | { kind: 'dict'; items: Token[]; start: number; end: number }
   | { kind: 'lit'; value: string; start: number; end: number }
   | { kind: 'op'; name: string; start: number; end: number };
 
@@ -287,15 +304,18 @@ function tokenizeContentStream(buf: Uint8Array): Token[] {
     if (b === 0x3c) {
       if (pos + 1 < len && buf[pos + 1] === 0x3c) {
         pos += 2;
+        const items: Token[] = [];
         while (pos < len) {
           skipWsAndComments();
           if (pos + 1 < len && buf[pos] === 0x3e && buf[pos + 1] === 0x3e) {
             pos += 2;
             break;
           }
-          if (!readNextToken()) break;
+          const item = readNextToken();
+          if (!item) break;
+          items.push(item);
         }
-        return { kind: 'dict', start, end: pos };
+        return { kind: 'dict', items, start, end: pos };
       }
       return readHexString();
     }
@@ -373,7 +393,56 @@ function estimateStandardGlyphWidth(code: number, font: FontMetrics): number {
   return 530;
 }
 
-function extractPageFontTable(doc: PDFDocument, resDict: PDFDict | undefined): Map<string, FontMetrics> {
+const windows1252 = new TextDecoder('windows-1252');
+
+function utf16(bytes: Uint8Array): string {
+  return new TextDecoder('utf-16be', { ignoreBOM: false }).decode(bytes);
+}
+
+function decodeTextString(bytes: Uint8Array): string {
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return utf16(bytes);
+  return new TextDecoder(bytes[0] === 0xef && bytes[1] === 0xbb ? 'utf-8' : 'latin1').decode(bytes);
+}
+
+function parseToUnicode(bytes: Uint8Array): Map<number, string> {
+  const map = new Map<number, string>();
+  const code = (b: Uint8Array) => b.reduce((n, v) => n * 256 + v, 0);
+  // Fonts map unknown glyphs to NUL. Treat those as missing text.
+  const put = (c: number, text: string) => map.set(c, text.replaceAll('\0', ''));
+  let args: Token[] = [];
+  for (const tok of tokenizeContentStream(bytes)) {
+    if (tok.kind !== 'op') {
+      args.push(tok);
+      continue;
+    }
+    if (tok.name === 'endbfchar') {
+      for (let i = 0; i + 1 < args.length; i += 2) {
+        const [from, to] = [args[i], args[i + 1]];
+        if (from.kind === 'string' && to.kind === 'string') put(code(from.bytes), utf16(to.bytes));
+      }
+    } else if (tok.name === 'endbfrange') {
+      for (let i = 0; i + 2 < args.length; i += 3) {
+        const [lo, hi, to] = [args[i], args[i + 1], args[i + 2]];
+        if (lo.kind !== 'string' || hi.kind !== 'string') continue;
+        const first = code(lo.bytes);
+        const count = Math.min(code(hi.bytes) - first, 0xffff);
+        for (let n = 0; n <= count; n++) {
+          if (to.kind === 'array') {
+            const item = to.items[n];
+            if (item?.kind === 'string') put(first + n, utf16(item.bytes));
+          } else if (to.kind === 'string') {
+            const text = utf16(to.bytes);
+            put(first + n, text.slice(0, -1) + String.fromCharCode(text.charCodeAt(text.length - 1) + n));
+          }
+        }
+      }
+    }
+    args = [];
+  }
+  return map;
+}
+
+function extractPageFontTable(doc: PDFDocument, resDict: PDFDict | undefined, withUnicode = false): Map<string, FontMetrics> {
   const table = new Map<string, FontMetrics>();
   if (!resDict) return table;
 
@@ -486,6 +555,12 @@ function extractPageFontTable(doc: PDFDocument, resDict: PDFDict | undefined): M
       }
     }
 
+    if (withUnicode) {
+      const cmap = decodeStreamBytes(doc, fontDict.get(PDFName.of('ToUnicode')));
+      if (cmap) metrics.unicode = parseToUnicode(cmap);
+      const encoding = doc.context.lookup(fontDict.get(PDFName.of('Encoding')));
+      metrics.winAnsi = encoding === PDFName.of('WinAnsiEncoding');
+    }
     table.set(key, metrics);
   }
 
@@ -514,8 +589,23 @@ export function hideTextRunsOnPage(
   pageIndex: number,
   refs: HiddenTextRef[]
 ): Set<number> {
+  return refs.length ? walkPageText(doc, pageIndex, refs) : new Set();
+}
+
+/** Read each glyph with its position, including any replacement text the file declares. */
+export function readPageGlyphs(doc: PDFDocument, pageIndex: number): PageGlyph[] {
+  const glyphs: PageGlyph[] = [];
+  walkPageText(doc, pageIndex, [], glyph => glyphs.push(glyph));
+  return glyphs;
+}
+
+function walkPageText(
+  doc: PDFDocument,
+  pageIndex: number,
+  refs: HiddenTextRef[],
+  onGlyph?: (glyph: PageGlyph) => void
+): Set<number> {
   const matched = new Set<number>();
-  if (refs.length === 0) return matched;
 
   try {
     const pages = doc.getPages();
@@ -550,7 +640,7 @@ export function hideTextRunsOnPage(
     const resDict =
       page.node.Resources() ??
       doc.context.lookupMaybe(page.node.getInheritableAttribute(PDFName.Resources), PDFDict);
-    const fonts = extractPageFontTable(doc, resDict);
+    const fonts = extractPageFontTable(doc, resDict, Boolean(onGlyph));
 
     const preparedRefs: PreparedRef[] = refs.map((r, idx) => {
       const t = r.transform;
@@ -583,6 +673,7 @@ export function hideTextRunsOnPage(
       renderMode: 0,
     };
     const stateStack: GraphicsState[] = [];
+    const markedContent: Array<{ text: string } | undefined> = [];
 
     let tm: Mat2D = [...IDENTITY_MAT] as Mat2D;
     let tlm: Mat2D = [...IDENTITY_MAT] as Mat2D;
@@ -702,6 +793,12 @@ export function hideTextRunsOnPage(
 
           const mx = 0.5 * (gx0 + gx1);
           const my = 0.5 * (gy0 + gy1);
+          onGlyph?.({
+            x: mx, y: my, startX: gx0, startY: gy0, endX: gx1, endY: gy1,
+            text: font.unicode ? font.unicode.get(code) ?? ''
+              : font.winAnsi ? windows1252.decode(glyphBytes) : undefined,
+            actual: markedContent[markedContent.length - 1],
+          });
 
           let glyphHidden = false;
           if (wholeOpRefIdx >= 0) {
@@ -805,6 +902,22 @@ export function hideTextRunsOnPage(
             ];
             state.ctm = multiplyMat(m, state.ctm);
           }
+          break;
+        case 'BMC':
+          markedContent.push(markedContent[markedContent.length - 1]);
+          break;
+        case 'BDC': {
+          const props = operands[1];
+          const items = props?.kind === 'dict' ? props.items : [];
+          const at = items.findIndex(t => t.kind === 'name' && t.value === 'ActualText');
+          const value = at >= 0 ? items[at + 1] : undefined;
+          markedContent.push(value?.kind === 'string'
+            ? { text: decodeTextString(value.bytes) }
+            : markedContent[markedContent.length - 1]);
+          break;
+        }
+        case 'EMC':
+          markedContent.pop();
           break;
         case 'BT':
           tm = [...IDENTITY_MAT] as Mat2D;

@@ -188,7 +188,6 @@ export interface ManagedPage {
   /** Optional normalized crop rectangle */
   crop?: CropRect;
   /** Cached data-URL thumbnail */
-  thumbnailUrl?: string;
 }
 
 export interface WatermarkConfig {

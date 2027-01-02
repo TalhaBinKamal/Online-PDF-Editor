@@ -1,5 +1,5 @@
 import { transformAnnotation } from './utils/annotationGeometry';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -31,7 +31,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { AcrobatLogo } from './components/AcrobatLogo';
+import { BrandLogo } from './components/BrandLogo';
 import {
   HeaderFooterModal,
   MergeFilesModal,
@@ -44,6 +44,7 @@ import { OrganizePagesModal } from './components/OrganizePagesModal';
 import { PdfPageCanvas } from './components/PdfPageCanvas';
 import { RightPanels } from './components/RightPanels';
 import { SignatureModal } from './components/SignatureModal';
+import { searchKey } from './utils/bangla';
 import type {
   CropRect,
   DocumentMetadata,
@@ -64,14 +65,12 @@ import {
   exportEditedPdfBytes,
   extractPageTextSpans,
   generateId,
-  generatePageThumbnail,
   getEffectivePageDimensions,
   loadPdfSource,
   renderEditedPage,
   triggerBlobDownload,
   type LoadedPdfSource,
 } from './utils/pdfEngine';
-import { createBlankPdfBytes, createSampleAgreementPdfBytes } from './utils/samplePdf';
 import {
   deleteRecentDocument,
   loadPreferredTheme,
@@ -87,6 +86,9 @@ interface ToastItem {
   text: string;
   kind: 'success' | 'info' | 'error';
 }
+
+const NO_ANNOTATIONS: PdfAnnotation[] = [];
+const NO_MATCHES: SearchMatch[] = [];
 
 const SWATCH_COLORS = [
   '#141414',
@@ -255,16 +257,15 @@ export function App() {
     return () => window.removeEventListener('click', close);
   }, [openMenu]);
 
-  // Snapshot helper for Undo / Redo
-  const captureSnapshot = useCallback((): EditorSnapshot => {
-    return {
-      // State updates are immutable. Share unchanged pages and annotations across edits.
-      pages,
-      annotations,
-      watermark,
-      headerFooter,
-    };
+  // Handlers read the latest document from here, so they stay the same between key presses
+  // and pages that did not change can skip rendering.
+  const latest = useRef<EditorSnapshot>({ pages, annotations, watermark, headerFooter });
+  useLayoutEffect(() => {
+    latest.current = { pages, annotations, watermark, headerFooter };
   }, [pages, annotations, watermark, headerFooter]);
+
+  // State updates are immutable, so a snapshot shares unchanged pages and annotations.
+  const captureSnapshot = useCallback((): EditorSnapshot => latest.current, []);
 
   const liveEdit = useRef<string | null>(null);
   const recordHistoryBeforeChange = useCallback(() => {
@@ -307,55 +308,37 @@ export function App() {
     setSelectedAnnotationId(null);
   }, [redoStack, captureSnapshot]);
 
-  // Background thumbnail hydration whenever a page lacks thumbnailUrl
-  useEffect(() => {
-    const missing = pages.filter((p) => !p.thumbnailUrl);
-    if (missing.length === 0) return;
-    let cancelled = false;
-
-    (async () => {
-      const urls = new Map<string, string>();
-      for (const target of missing) {
-        if (cancelled) break;
-        try {
-          const url = await generatePageThumbnail(target, sources);
-          if (cancelled) break;
-          urls.set(target.id, url);
-          // Publish progressively without restarting the loop on every page.
-          if (urls.size === 12) break;
-        } catch {
-          // Skip thumbnail failure
-        }
-      }
-      if (!cancelled && urls.size) {
-        setPages(prev => prev.map(p => urls.has(p.id) ? { ...p, thumbnailUrl: urls.get(p.id) } : p));
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [pages, sources]);
+  const annotationsByPage = useMemo(() => {
+    const byPage = new Map<string, PdfAnnotation[]>();
+    for (const ann of annotations) {
+      const list = byPage.get(ann.pageId);
+      if (list) list.push(ann);
+      else byPage.set(ann.pageId, [ann]);
+    }
+    return byPage;
+  }, [annotations]);
 
   // Full-text search across all pages when searchQuery changes
   useEffect(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchKey(searchQuery.trim());
     if (!q || pages.length === 0) {
       return;
     }
 
     let cancelled = false;
     const timer = window.setTimeout(async () => {
+      const spansByPage = await Promise.all(
+        pages.map(p => extractPageTextSpans(p, sources, false).catch(() => []))
+      );
+      if (cancelled) return;
       const hits: SearchMatch[] = [];
       for (let i = 0; i < pages.length; i++) {
-        if (cancelled) return;
         const p = pages[i];
-        const pageAnns = annotations.filter(a => a.pageId === p.id);
+        const spans = spansByPage[i];
+        const pageAnns = annotationsByPage.get(p.id) ?? [];
         const replaced = new Set(pageAnns.map(a => a.replacedSpanId));
-        const spans = await extractPageTextSpans(p, sources).catch(() => []);
-        if (cancelled) return;
         for (const sp of spans) {
-          if (!replaced.has(sp.id) && sp.str.toLowerCase().includes(q)) {
+          if (!replaced.has(sp.id) && searchKey(sp.str).includes(q)) {
             hits.push({
               id: generateId('hit'),
               pageId: p.id,
@@ -370,7 +353,7 @@ export function App() {
         }
         // Also search user-added text annotations
         for (const ann of pageAnns) {
-          if ((ann.text || '').toLowerCase().includes(q)) {
+          if (searchKey(ann.text || '').includes(q)) {
             hits.push({
               id: generateId('hit'),
               pageId: p.id,
@@ -394,12 +377,30 @@ export function App() {
       window.clearTimeout(timer);
       cancelled = true;
     };
-  }, [searchQuery, pages, sources, annotations]);
+  }, [searchQuery, pages, sources, annotationsByPage]);
 
   const visibleSearchMatches = useMemo(
     () => (searchQuery.trim() ? searchMatches : []),
     [searchQuery, searchMatches]
   );
+
+  const matchesByPage = useMemo(() => {
+    const byPage = new Map<string, SearchMatch[]>();
+    for (const match of visibleSearchMatches) {
+      const list = byPage.get(match.pageId);
+      if (list) list.push(match);
+      else byPage.set(match.pageId, [match]);
+    }
+    return byPage;
+  }, [visibleSearchMatches]);
+
+  const defaultStyle = useMemo(() => ({
+    color: strokeColor, fillColor, fontSize, fontFamily, fontWeight, fontStyle,
+    textDecoration, textAlign, strokeWidth, opacity, stampLabel,
+  }), [
+    strokeColor, fillColor, fontSize, fontFamily, fontWeight, fontStyle,
+    textDecoration, textAlign, strokeWidth, opacity, stampLabel,
+  ]);
 
   const jumpToPage = useCallback((pageIdx: number) => {
     const clamped = Math.max(0, Math.min(pages.length - 1, pageIdx));
@@ -522,6 +523,7 @@ export function App() {
 
   const handleOpenSamplePdf = useCallback(
     async (initialTool?: EditorTool) => {
+      const { createSampleAgreementPdfBytes } = await import('./utils/samplePdf');
       const bytes = await createSampleAgreementPdfBytes();
       await openDocumentFromBytes(bytes, 'Master-Services-Agreement-2026.pdf', {
         initialTool: initialTool || 'select',
@@ -532,6 +534,7 @@ export function App() {
   );
 
   const handleCreateBlankPdf = useCallback(async () => {
+    const { createBlankPdfBytes } = await import('./utils/samplePdf');
     const bytes = await createBlankPdfBytes(1);
     await openDocumentFromBytes(bytes, 'Untitled-Document.pdf', {
       initialTool: 'addText',
@@ -596,7 +599,7 @@ export function App() {
 
   const handleDuplicateAnnotation = useCallback(
     (id: string) => {
-      const target = annotations.find((a) => a.id === id);
+      const target = latest.current.annotations.find((a) => a.id === id);
       if (!target) return;
       recordHistoryBeforeChange();
       const copy: PdfAnnotation = {
@@ -618,18 +621,16 @@ export function App() {
       setAnnotations((prev) => [...prev, copy]);
       setSelectedAnnotationId(copy.id);
     },
-    [annotations, recordHistoryBeforeChange]
+    [recordHistoryBeforeChange]
   );
 
   const handleDeleteAnnotation = useCallback(
     (id: string) => {
       recordHistoryBeforeChange();
       setAnnotations((prev) => prev.filter((a) => a.id !== id));
-      if (selectedAnnotationId === id) {
-        setSelectedAnnotationId(null);
-      }
+      setSelectedAnnotationId((selected) => (selected === id ? null : selected));
     },
-    [recordHistoryBeforeChange, selectedAnnotationId]
+    [recordHistoryBeforeChange]
   );
 
   const handleApplyAllRedactions = useCallback(() => {
@@ -652,7 +653,6 @@ export function App() {
             ? {
                 ...p,
                 rotationDelta: (((p.rotationDelta + delta) % 360) + 360) % 360,
-                thumbnailUrl: undefined,
               }
             : p
         )
@@ -660,6 +660,8 @@ export function App() {
     },
     [recordHistoryBeforeChange]
   );
+
+  const handleRotatePage = useCallback((id: string) => handleRotatePages([id], 90), [handleRotatePages]);
 
   const handleMovePage = useCallback(
     (pageId: string, direction: -1 | 1) => {
@@ -679,6 +681,7 @@ export function App() {
 
   const handleDuplicatePages = useCallback(
     (pageIds: string[]) => {
+      const { pages, annotations } = latest.current;
       recordHistoryBeforeChange();
       const newAnnotations: PdfAnnotation[] = [];
       const result: ManagedPage[] = [];
@@ -699,7 +702,7 @@ export function App() {
       }
       pushToast(`Duplicated ${pageIds.length} page(s)`, 'info');
     },
-    [pages, annotations, recordHistoryBeforeChange, pushToast]
+    [recordHistoryBeforeChange, pushToast]
   );
 
   const handleDeletePages = useCallback(
@@ -716,6 +719,9 @@ export function App() {
     },
     [pages.length, recordHistoryBeforeChange, pushToast]
   );
+
+  const handleDuplicatePage = useCallback((id: string) => handleDuplicatePages([id]), [handleDuplicatePages]);
+  const handleDeletePage = useCallback((id: string) => handleDeletePages([id]), [handleDeletePages]);
 
   const handleInsertBlankPage = useCallback(
     (afterIndex: number) => {
@@ -743,7 +749,7 @@ export function App() {
     (pageId: string, crop: CropRect) => {
       recordHistoryBeforeChange();
       setPages((prev) =>
-        prev.map((p) => (p.id === pageId ? { ...p, crop, thumbnailUrl: undefined } : p))
+        prev.map((p) => (p.id === pageId ? { ...p, crop } : p))
       );
       setActiveTool('select');
       pushToast('Cropped page', 'success');
@@ -756,7 +762,7 @@ export function App() {
     if (!cur?.crop) return;
     recordHistoryBeforeChange();
     setPages((prev) =>
-      prev.map((p) => (p.id === cur.id ? { ...p, crop: undefined, thumbnailUrl: undefined } : p))
+      prev.map((p) => (p.id === cur.id ? { ...p, crop: undefined } : p))
     );
     pushToast('Restored full page dimensions', 'info');
   }, [pages, currentPageIndex, recordHistoryBeforeChange, pushToast]);
@@ -915,7 +921,7 @@ export function App() {
         chunks.push(`--- Page ${i + 1} omitted due to redactions ---`);
         continue;
       }
-      const spans = await extractPageTextSpans(pages[i], sources);
+      const spans = await extractPageTextSpans(pages[i], sources, false);
       const pageText = spans
         .filter((s) => !replacedIds.has(s.id))
         .map((s) => s.str)
@@ -1064,7 +1070,7 @@ export function App() {
   const activeSearchMatch = visibleSearchMatches[activeMatchIndex] || null;
 
   return (
-    <div className="acrobat-shell">
+    <div className="app-shell">
       {/* Hidden Global File Inputs */}
       <input
         ref={openPdfInputRef}
@@ -1103,7 +1109,7 @@ export function App() {
       />
 
       {/* =======================================================
-          GLOBAL TOP HEADER (ADOBE ACROBAT SPECTRUM BAR)
+          GLOBAL TOP HEADER (APP BAR)
          ======================================================= */}
       <header className="global-topbar">
         <div className="topbar-left">
@@ -1113,9 +1119,9 @@ export function App() {
             className="brand-lockup"
             onClick={() => setViewMode('home')}
           >
-            <AcrobatLogo />
-            <span className="brand-name">Adobe Acrobat</span>
-            <span className="brand-sub">Online Studio</span>
+            <BrandLogo />
+            <span className="brand-name">Potro</span>
+            <span className="brand-sub">PDF Editor</span>
           </button>
 
           <nav className="nav-tabs" aria-label="Main sections">
@@ -1139,7 +1145,7 @@ export function App() {
             )}
           </nav>
 
-          {/* Desktop/Web Acrobat Menubar */}
+          {/* Desktop/Web Menubar */}
           <div className="menubar-group" onClick={(e) => e.stopPropagation()}>
             {/* FILE MENU */}
             <div className="menu-anchor">
@@ -1647,7 +1653,7 @@ export function App() {
       </header>
 
       {/* =======================================================
-          VIEW 1: ACROBAT HOME HUB
+          VIEW 1: HOME HUB
          ======================================================= */}
       {viewMode === 'home' && (
         <HomeHub
@@ -1681,7 +1687,7 @@ export function App() {
       )}
 
       {/* =======================================================
-          VIEW 2: ACROBAT DOCUMENT EDITOR WORKSPACE
+          VIEW 2: DOCUMENT EDITOR WORKSPACE
          ======================================================= */}
       {viewMode === 'editor' && pages.length > 0 && (
         <>
@@ -1988,7 +1994,7 @@ export function App() {
                   id="btn-subbar-delete-selected"
                   type="button"
                   className="btn btn-ghost"
-                  style={{ height: 28, color: 'var(--acrobat-red)' }}
+                  style={{ height: 28, color: 'var(--danger)' }}
                   onClick={() => handleDeleteAnnotation(selectedAnnotation.id)}
                 >
                   <Trash2 size={14} /> Delete
@@ -2061,26 +2067,18 @@ export function App() {
                   zoom={zoom}
                   sources={sources}
                   activeTool={activeTool}
-                  annotations={annotations.filter((a) => a.pageId === page.id)}
-                  selectedAnnotationId={selectedAnnotationId}
-                  searchMatches={visibleSearchMatches.filter((m) => m.pageId === page.id)}
-                  activeSearchMatchId={activeSearchMatch?.id || null}
+                  annotations={annotationsByPage.get(page.id) ?? NO_ANNOTATIONS}
+                  selectedAnnotationId={
+                    selectedAnnotation?.pageId === page.id ? selectedAnnotationId : null
+                  }
+                  searchMatches={matchesByPage.get(page.id) ?? NO_MATCHES}
+                  activeSearchMatchId={
+                    activeSearchMatch?.pageId === page.id ? activeSearchMatch.id : null
+                  }
                   watermark={watermark}
                   headerFooter={headerFooter}
-                  defaultStyle={{
-                    color: strokeColor,
-                    fillColor,
-                    fontSize,
-                    fontFamily,
-                    fontWeight,
-                    fontStyle,
-                    textDecoration,
-                    textAlign,
-                    strokeWidth,
-                    opacity,
-                    stampLabel,
-                  }}
-                  onActivatePage={() => setCurrentPageIndex(idx)}
+                  defaultStyle={defaultStyle}
+                  onActivatePage={setCurrentPageIndex}
                   onSelectAnnotation={setSelectedAnnotationId}
                   onAddAnnotation={handleAddAnnotation}
                   onUpdateAnnotation={handleUpdateAnnotation}
@@ -2091,7 +2089,7 @@ export function App() {
               ))}
             </div>
 
-            {/* Floating Bottom-Center Acrobat Zoom & Page Navigation HUD */}
+            {/* Floating Bottom-Center Zoom & Page Navigation HUD */}
             <div id="floating-zoom-hud" className="floating-zoom-hud">
               <button
                 id="hud-prev-page"
@@ -2214,6 +2212,7 @@ export function App() {
               activeTab={rightTab}
               onSelectTab={setRightTab}
               pages={pages}
+              sources={sources}
               currentPageIndex={currentPageIndex}
               annotations={annotations}
               selectedAnnotationId={selectedAnnotationId}
@@ -2223,9 +2222,9 @@ export function App() {
               metadata={metadata}
               fileName={fileName}
               onJumpToPage={jumpToPage}
-              onRotatePage={(pageId) => handleRotatePages([pageId], 90)}
-              onDuplicatePage={(pageId) => handleDuplicatePages([pageId])}
-              onDeletePage={(pageId) => handleDeletePages([pageId])}
+              onRotatePage={handleRotatePage}
+              onDuplicatePage={handleDuplicatePage}
+              onDeletePage={handleDeletePage}
               onInsertBlankAfter={handleInsertBlankPage}
               onSelectAnnotation={(ann, pageIdx) => {
                 jumpToPage(pageIdx);
@@ -2268,6 +2267,7 @@ export function App() {
       <OrganizePagesModal
         isOpen={organizeModalOpen}
         pages={pages}
+        sources={sources}
         onClose={() => setOrganizeModalOpen(false)}
         onRotatePages={handleRotatePages}
         onMovePage={handleMovePage}

@@ -3,7 +3,7 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 export async function createBlankPdfBytes(pageCount = 1): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   doc.setTitle('Untitled Document');
-  doc.setCreator('Adobe Acrobat Online PDF Editor');
+  doc.setCreator('Potro');
   for (let i = 0; i < pageCount; i++) {
     doc.addPage([612, 792]);
   }

@@ -20,12 +20,14 @@ import type {
   RightPanelTab,
   SearchMatch,
 } from '../types/pdf';
-import { getEffectivePageDimensions } from '../utils/pdfEngine';
+import { getEffectivePageDimensions, type LoadedPdfSource } from '../utils/pdfEngine';
+import { PageThumbnail } from './PageThumbnail';
 
 interface RightPanelsProps {
   activeTab: RightPanelTab;
   onSelectTab: (tab: RightPanelTab) => void;
   pages: ManagedPage[];
+  sources: Record<string, LoadedPdfSource>;
   currentPageIndex: number;
   annotations: PdfAnnotation[];
   selectedAnnotationId: string | null;
@@ -81,10 +83,68 @@ function describeAnnotation(ann: PdfAnnotation): string {
   }
 }
 
+type ThumbCardProps = Pick<
+  RightPanelsProps,
+  'sources' | 'onJumpToPage' | 'onRotatePage' | 'onDuplicatePage' | 'onDeletePage'
+> & { page: ManagedPage; index: number; isCurrent: boolean; canDelete: boolean };
+
+const ThumbCard: React.FC<ThumbCardProps> = React.memo(({
+  page: p, index: idx, isCurrent, canDelete, sources,
+  onJumpToPage, onRotatePage, onDuplicatePage, onDeletePage,
+}) => (
+  <div
+    id={`right-thumb-page-${idx + 1}`}
+    className={`thumb-card ${isCurrent ? 'active' : ''}`}
+    onClick={() => onJumpToPage(idx)}
+  >
+    <div className="thumb-preview-frame">
+      <PageThumbnail page={p} sources={sources} pageNumber={idx + 1} />
+    </div>
+
+    <div className="thumb-card-footer">
+      <span>Page {idx + 1}</span>
+      <div
+        className="thumb-quick-actions"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ width: 24, height: 24 }}
+          title="Rotate 90°"
+          onClick={() => onRotatePage(p.id)}
+        >
+          <RotateCw size={13} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ width: 24, height: 24 }}
+          title="Duplicate page"
+          onClick={() => onDuplicatePage(p.id)}
+        >
+          <Copy size={13} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ width: 24, height: 24 }}
+          disabled={!canDelete}
+          title="Delete page"
+          onClick={() => onDeletePage(p.id)}
+        >
+          <Trash2 size={13} />
+        </button>
+      </div>
+    </div>
+  </div>
+));
+
 export const RightPanels: React.FC<RightPanelsProps> = ({
   activeTab,
   onSelectTab,
   pages,
+  sources,
   currentPageIndex,
   annotations,
   selectedAnnotationId,
@@ -154,74 +214,20 @@ export const RightPanels: React.FC<RightPanelsProps> = ({
                 </div>
 
                 <div className="thumbnails-stack">
-                  {pages.map((p, idx) => {
-                    const isCurrent = idx === currentPageIndex;
-                    return (
-                      <div
-                        key={p.id}
-                        id={`right-thumb-page-${idx + 1}`}
-                        className={`thumb-card ${isCurrent ? 'active' : ''}`}
-                        onClick={() => onJumpToPage(idx)}
-                      >
-                        <div className="thumb-preview-frame">
-                          {p.thumbnailUrl ? (
-                            <img src={p.thumbnailUrl} alt={`Page ${idx + 1} thumbnail`} />
-                          ) : (
-                            <div
-                              style={{
-                                width: 120,
-                                height: 155,
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                color: '#888',
-                                fontSize: 11,
-                              }}
-                            >
-                              Page {idx + 1}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="thumb-card-footer">
-                          <span>Page {idx + 1}</span>
-                          <div
-                            className="thumb-quick-actions"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              style={{ width: 24, height: 24 }}
-                              title="Rotate 90°"
-                              onClick={() => onRotatePage(p.id)}
-                            >
-                              <RotateCw size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              style={{ width: 24, height: 24 }}
-                              title="Duplicate page"
-                              onClick={() => onDuplicatePage(p.id)}
-                            >
-                              <Copy size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              style={{ width: 24, height: 24 }}
-                              disabled={pages.length <= 1}
-                              title="Delete page"
-                              onClick={() => onDeletePage(p.id)}
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {pages.map((p, idx) => (
+                    <ThumbCard
+                      key={p.id}
+                      page={p}
+                      index={idx}
+                      isCurrent={idx === currentPageIndex}
+                      canDelete={pages.length > 1}
+                      sources={sources}
+                      onJumpToPage={onJumpToPage}
+                      onRotatePage={onRotatePage}
+                      onDuplicatePage={onDuplicatePage}
+                      onDeletePage={onDeletePage}
+                    />
+                  ))}
                 </div>
               </>
             )}
@@ -446,7 +452,7 @@ export const RightPanels: React.FC<RightPanelsProps> = ({
         </aside>
       )}
 
-      {/* Slim Right Icon Rail (Acrobat Spectrum Workspace Rail) */}
+      {/* Slim Right Icon Rail  */}
       <nav id="right-icon-rail" className="right-icon-rail" aria-label="Workspace panels">
         <button
           id="rail-btn-thumbnails"
