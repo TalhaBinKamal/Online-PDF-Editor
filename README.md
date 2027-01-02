@@ -1,6 +1,6 @@
-# Adobe Acrobat Online Studio — Browser PDF Editor
+# Potro — Browser PDF Editor
 
-A full-featured, 100% client-side **Online PDF Editor, Signer, Form Builder & Page Organizer** inspired by **Adobe Acrobat Web (Spectrum 2 UI)**. Built with **React 19**, **TypeScript**, **Vanilla CSS**, **Mozilla PDF.js (`pdfjs-dist`)**, and **`pdf-lib`**—every document is rendered, edited, and compiled locally in the browser with zero external server uploads.
+**Potro** (পত্র, Bangla for "letter" or "document") is a PDF editor, signer, form builder and page organizer for **Bangla and English**. It runs entirely in the browser: every document is rendered, edited and exported on your device, and files are never uploaded. Built with **React 19**, **TypeScript**, **Vanilla CSS**, **Mozilla PDF.js (`pdfjs-dist`)**, **`pdf-lib`** and **HarfBuzz**.
 
 ---
 
@@ -9,11 +9,12 @@ A full-featured, 100% client-side **Online PDF Editor, Signer, Form Builder & Pa
 ### 1. Edit a PDF
 - **Edit Existing PDF Text Inline**: Automatically detects text blocks and font metrics on any PDF page so you can click existing headings, clauses, dates, or figures to edit and replace them directly on the canvas.
 - **Add Rich Text Boxes**: Insert new multi-line text boxes with `Helvetica`, `Times Roman`, or `Courier` font families, font sizes (`7–72 pt`), **Bold**, *Italic*, Underline, Left/Center/Right alignment, text colors, and optional whiteout background masks.
+- **Bangla Text**: Existing Bangla lines open as whole, correctly ordered text. Edits, text boxes, watermarks, headers, footers and form values export as real Bangla text that stays searchable, selectable and editable. Edited Bangla lines use Noto Sans Bengali or Noto Serif Bengali. Files that use older non-Unicode fonts such as SutonnyMJ are not converted to Unicode.
 - **Insert Images**: Embed PNG, JPEG, or WebP graphics anywhere on a page with drag-and-drop positioning and 8-handle resizing.
 - **Crop Pages**: Marquee-crop any page interactively and restore original page bounds at any time.
 - **Watermarks & Headers/Footers**: Apply diagonal or horizontal watermarks (`CONFIDENTIAL`, `DRAFT`, `APPROVED`, or custom text) and dynamic headers, footers, and page numbering (`{{page}}`, `{{total}}`, `{{date}}`).
 
-### 2. Fill & Sign (Adobe Acrobat Sign Studio)
+### 2. Fill & Sign
 - **3 Signature Creation Modes**:
   - **Draw**: Smooth quadratic-Bezier signature pad in Jet Black, Fountain Navy, or Crimson Ink.
   - **Type**: Instant calligraphic signatures across 4 script typefaces (`Caveat`, `Dancing Script`, `Great Vibes`, `Source Serif 4 Italic`).
@@ -75,9 +76,9 @@ npm run build
 ```text
 src/
 ├── components/
-│   ├── AcrobatLogo.tsx          # Crimson vector brand mark
+│   ├── BrandLogo.tsx            # Brand mark
 │   ├── DecorationsModal.tsx     # Watermark, Header/Footer, Metadata & Merge modals
-│   ├── HomeHub.tsx              # Drag-and-drop hero, 12 Acrobat Quick Tools & Recent files
+│   ├── HomeHub.tsx              # Drag-and-drop hero, 12 Quick Tools & Recent files
 │   ├── LeftToolsDrawer.tsx      # Categorized "All tools" drawer & floating quick-tool rail
 │   ├── OrganizePagesModal.tsx   # Multi-page grid organizer, rotator & range splitter
 │   ├── PdfPageCanvas.tsx        # HiDPI PDF.js canvas, inline text span editor & SVG/DOM layers
@@ -86,13 +87,16 @@ src/
 ├── types/
 │   └── pdf.ts                   # Strongly typed document, page, annotation & history schema
 ├── utils/
-│   ├── pdfEngine.ts             # PDF.js rendering, text span extraction & pdf-lib export engine
+│   ├── pdfEngine.ts             # PDF.js rendering, text span extraction & thumbnails
+│   ├── pdfExport.ts             # pdf-lib export, loaded on first use
+│   ├── bangla.ts                # Bangla text order, search keys & script runs
+│   ├── banglaWriter.ts          # HarfBuzz shaping & Bangla font embedding for export
 │   ├── samplePdf.ts             # Built-in 2-page Sample Enterprise Agreement & Blank PDF generator
 │   └── storage.ts               # IndexedDB recent documents & localStorage signature persistence
 ├── App.tsx                      # Application controller, menubar, formatting ribbon & shortcuts
-└── index.css                    # Adobe Spectrum 2 Light & Dark CSS design system
+└── index.css                    # Light & Dark CSS design system
 ```
 
 ### Browser smoke test
 
-With Python Playwright and Chromium installed, run `npm run dev` on port 5173 and `python tests/editor_smoke.py` in a second terminal. The test generates a 24-page PDF locally.
+With Python Playwright and Chromium installed, run `npm run dev` on port 5173 and `python tests/editor_smoke.py` in a second terminal. The test generates a 24-page PDF locally. Run `python tests/bangla_smoke.py` the same way to check Bangla reading, typing, search and export.

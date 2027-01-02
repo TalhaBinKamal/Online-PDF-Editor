@@ -1,8 +1,39 @@
+/* Same Bangla fonts as the PDF export, downloaded only when Bangla appears on screen */
+@font-face {
+  font-family: 'Potro Bangla';
+  src: url('./assets/fonts/noto-sans-bengali-400.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+0964-0965, U+0980-09FF, U+200C-200D, U+25CC;
+}
+@font-face {
+  font-family: 'Potro Bangla';
+  src: url('./assets/fonts/noto-sans-bengali-700.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+  unicode-range: U+0964-0965, U+0980-09FF, U+200C-200D, U+25CC;
+}
+@font-face {
+  font-family: 'Potro Bangla Serif';
+  src: url('./assets/fonts/noto-serif-bengali-400.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+0964-0965, U+0980-09FF, U+200C-200D, U+25CC;
+}
+@font-face {
+  font-family: 'Potro Bangla Serif';
+  src: url('./assets/fonts/noto-serif-bengali-700.ttf') format('truetype');
+  font-weight: 700;
+  font-display: swap;
+  unicode-range: U+0964-0965, U+0980-09FF, U+200C-200D, U+25CC;
+}
+
 :root {
-  /* Adobe Spectrum 2 Light Theme Tokens */
-  --acrobat-red: #eb1000;
-  --acrobat-red-hover: #c90d00;
-  --acrobat-red-subtle: #fff0ee;
+  /* Light Theme Tokens */
+  --danger: #d31510;
+  --brand: #0b7a6b;
+  --brand-hover: #086357;
+  --brand-subtle: #e6f5f2;
 
   --spectrum-blue: #0265dc;
   --spectrum-blue-hover: #0054b6;
@@ -42,15 +73,16 @@
   --radius-lg: 12px;
   --radius-pill: 999px;
 
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-serif: 'Source Serif 4', Georgia, 'Times New Roman', serif;
-  --font-mono: 'JetBrains Mono', 'Courier New', monospace;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Potro Bangla', sans-serif;
+  --font-serif: 'Source Serif 4', Georgia, 'Times New Roman', 'Potro Bangla Serif', serif;
+  --font-mono: 'JetBrains Mono', 'Courier New', 'Potro Bangla', monospace;
 }
 
 [data-theme='dark'] {
-  --acrobat-red: #f52211;
-  --acrobat-red-hover: #ff3b2b;
-  --acrobat-red-subtle: rgba(235, 16, 0, 0.16);
+  --danger: #ff5c50;
+  --brand: #12907f;
+  --brand-hover: #17a894;
+  --brand-subtle: rgba(18, 144, 127, 0.2);
 
   --spectrum-blue: #2680eb;
   --spectrum-blue-hover: #378ef0;
@@ -152,9 +184,9 @@ button:disabled {
 }
 
 /* =========================================================
-   APP SHELL & GLOBAL HEADER (ADOBE ACROBAT SPECTRUM BAR)
+   APP SHELL & GLOBAL HEADER 
    ========================================================= */
-.acrobat-shell {
+.app-shell {
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -215,7 +247,7 @@ button:disabled {
   width: 28px;
   height: 28px;
   border-radius: 6px;
-  background: var(--acrobat-red);
+  background: var(--brand);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -466,12 +498,12 @@ button:disabled {
 }
 
 .btn-crimson {
-  background: var(--acrobat-red);
+  background: var(--brand);
   color: #ffffff;
 }
 
 .btn-crimson:hover:not(:disabled) {
-  background: var(--acrobat-red-hover);
+  background: var(--brand-hover);
 }
 
 .btn-secondary {
@@ -536,7 +568,7 @@ button:disabled {
 }
 
 /* =========================================================
-   ACROBAT HOME HUB (START PAGE & ALL TOOLS LAUNCHPAD)
+   HOME HUB (START PAGE & ALL TOOLS LAUNCHPAD)
    ========================================================= */
 .home-hub {
   flex: 1;
@@ -583,7 +615,7 @@ button:disabled {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--acrobat-red);
+  color: var(--brand);
   margin-bottom: 8px;
 }
 
@@ -770,8 +802,8 @@ button:disabled {
   width: 24px;
   height: 24px;
   border-radius: 5px;
-  background: var(--acrobat-red-subtle);
-  color: var(--acrobat-red);
+  background: var(--brand-subtle);
+  color: var(--brand);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1059,7 +1091,7 @@ button:disabled {
   gap: 8px;
 }
 
-/* Existing PDF Text Edit Boxes (Acrobat "Edit Text" mode) */
+/* Existing PDF Text Edit Boxes ("Edit Text" mode) */
 .pdf-native-text-layer {
   position: absolute;
   inset: 0;
@@ -1158,7 +1190,7 @@ button:disabled {
   outline: 1px dashed rgba(2, 101, 220, 0.55);
 }
 
-/* Resize Handles (8-point Acrobat Grip) */
+/* Resize Handles (8-point grip) */
 .resize-handle {
   position: absolute;
   width: 8px;
@@ -1230,8 +1262,8 @@ button:disabled {
 /* Seamless In-Place Native PDF Text Edit */
 .existing-text-edit {
   position: absolute;
-  display: inline-flex;
-  align-items: flex-start;
+  display: inline-grid;
+  align-items: start;
   background: transparent;
   cursor: text;
   z-index: 10;
@@ -1256,11 +1288,23 @@ button:disabled {
   background: rgba(2, 101, 220, 0.04);
 }
 
+.existing-text-sizer {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  white-space: pre;
+  line-height: 1;
+  padding-right: 0.6em;
+}
+
 .existing-text-input {
+  grid-area: 1 / 1;
+  width: 100%;
+  min-width: 0;
   border: none;
   outline: none;
-  margin: 0;
-  padding: 0;
+  /* Leave room for Bangla marks above and below the line without moving the baseline. */
+  margin: -0.4em 0;
+  padding: 0.4em 0;
   background: transparent;
   line-height: 1;
   white-space: pre;
@@ -1637,7 +1681,7 @@ button:disabled {
 }
 
 /* =========================================================
-   MODALS (ADOBE SIGN, ORGANIZE PAGES, WATERMARK, MERGE)
+   MODALS (SIGN, ORGANIZE PAGES, WATERMARK, MERGE)
    ========================================================= */
 .modal-backdrop {
   position: fixed;
@@ -1958,4 +2002,14 @@ button:disabled {
   .sig-font-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.thumb-placeholder {
+  width: 120px;
+  height: 155px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #888;
+  font-size: 11px;
 }

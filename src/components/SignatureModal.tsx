@@ -218,14 +218,14 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
-        id="acrobat-sign-modal"
+        id="sign-modal"
         className="modal-window"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
           <h2>
             <PenTool size={18} style={{ color: 'var(--spectrum-blue)' }} />
-            Adobe Acrobat Fill &amp; Sign
+            Fill &amp; Sign
           </h2>
           <button
             id="btn-close-sig-modal"

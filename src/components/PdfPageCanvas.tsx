@@ -1,4 +1,5 @@
 import { lineBounds, transformAnnotation } from '../utils/annotationGeometry';
+import { hasBangla } from '../utils/bangla';
 import { coversText, originalFontName, sourceFace } from '../utils/sourceFonts';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, MessageSquare, RotateCcw, ShieldAlert, Trash2, X } from 'lucide-react';
@@ -19,6 +20,7 @@ import {
   extractPageTextSpans,
   generateId,
   getEffectivePageDimensions,
+  prepareTextEditing,
   renderManagedPageToCanvas,
   type LoadedPdfSource,
 } from '../utils/pdfEngine';
@@ -50,7 +52,7 @@ interface PdfPageCanvasProps {
     opacity: number;
     stampLabel: string;
   };
-  onActivatePage: () => void;
+  onActivatePage: (pageIndex: number) => void;
   onSelectAnnotation: (id: string | null) => void;
   onAddAnnotation: (ann: PdfAnnotation, switchToSelect?: boolean) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>, commitHistory?: boolean) => void;
@@ -69,6 +71,8 @@ function formatTokenPreview(tpl: string, pageNum: number, total: number): string
     .replace(/\{\{\s*total\s*\}\}/gi, String(total))
     .replace(/\{\{\s*date\s*\}\}/gi, today);
 }
+
+const NEW_TEXT = 'Type text here';
 
 function rgbToHex(r: number, g: number, b: number): string {
   const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
@@ -203,12 +207,12 @@ function sampleSpanColorsFromCanvas(
 
 function getPdfMetricFontStack(family?: PdfFontFamily): string {
   if (family === 'Times') {
-    return '"Times New Roman", Times, "Liberation Serif", "Nimbus Roman", Georgia, serif';
+    return '"Times New Roman", Times, "Liberation Serif", "Nimbus Roman", Georgia, "Potro Bangla Serif", serif';
   }
   if (family === 'Courier') {
-    return '"Courier New", Courier, "Liberation Mono", "Nimbus Mono PS", monospace';
+    return '"Courier New", Courier, "Liberation Mono", "Nimbus Mono PS", "Potro Bangla", monospace';
   }
-  return 'Helvetica, Arial, "Liberation Sans", "Nimbus Sans", sans-serif';
+  return 'Helvetica, Arial, "Liberation Sans", "Nimbus Sans", "Potro Bangla", sans-serif';
 }
 
 function getFontAscentRatio(family?: PdfFontFamily): number {
@@ -217,19 +221,18 @@ function getFontAscentRatio(family?: PdfFontFamily): number {
   return 0.847;
 }
 
-let sharedMeasureCtx: CanvasRenderingContext2D | null = null;
-function measureInlineTextWidthPx(text: string, fontShorthand: string, minPx: number): number {
-  if (typeof document === 'undefined') return minPx;
-  if (!sharedMeasureCtx) {
-    const c = document.createElement('canvas');
-    sharedMeasureCtx = c.getContext('2d');
-  }
-  if (!sharedMeasureCtx) return minPx;
-  sharedMeasureCtx.font = fontShorthand;
-  return Math.max(minPx, Math.ceil(sharedMeasureCtx.measureText(text || ' ').width));
+const sameItems = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((item, i) => item === b[i]);
+
+/** Typing on one page must not redraw the others. */
+function samePageProps(prev: PdfPageCanvasProps, next: PdfPageCanvasProps): boolean {
+  return (Object.keys(next) as Array<keyof PdfPageCanvasProps>).every(key => {
+    if (key === 'annotations') return sameItems(prev.annotations, next.annotations);
+    if (key === 'searchMatches') return sameItems(prev.searchMatches, next.searchMatches);
+    return Object.is(prev[key], next[key]);
+  });
 }
 
-export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
+export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(({
   page,
   pageNumber,
   totalPages,
@@ -388,6 +391,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     if (!nearby || activeTool !== 'editText') {
       return;
     }
+    const source = sources[page.sourceId];
+    if (source) void prepareTextEditing(source);
     extractPageTextSpans(page, sources)
       .then((spans) => {
         if (!cancelled) setDetectedSpans(spans);
@@ -544,7 +549,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     activeTool === 'crop';
 
   const handleSurfacePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    onActivatePage();
+    onActivatePage(pageNumber - 1);
     if (activeTool === 'pan') return;
 
     // Deselect / finish inline text edit if clicking empty page surface in Select or Edit PDF Text mode
@@ -570,6 +575,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
     // Point-and-click placement tools
     if (activeTool === 'addText') {
+      // Otherwise the click takes focus back from the new text box.
+      e.preventDefault();
       const id = generateId('ann');
       const placeX = Math.max(0, Math.min(0.96, pt.x));
       const placeY = Math.max(0, Math.min(0.97, pt.y));
@@ -584,7 +591,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         color: defaultStyle.color,
         fillColor: 'transparent',
         opacity: 1,
-        text: 'Type text here',
+        text: NEW_TEXT,
         fontFamily: defaultStyle.fontFamily,
         fontSize: defaultStyle.fontSize,
         fontWeight: defaultStyle.fontWeight,
@@ -871,7 +878,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   const startMove = (e: React.PointerEvent, ann: PdfAnnotation) => {
     if (activeTool === 'pan') return;
     e.stopPropagation();
-    onActivatePage();
+    onActivatePage(pageNumber - 1);
 
     if (activeTool === 'eraser') {
       onDeleteAnnotation(ann.id);
@@ -910,7 +917,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       ref={shellRef}
       className={`pdf-page-shell ${isCurrentPage ? 'active-page' : ''}`}
       style={{ width: displayWidth, height: displayHeight }}
-      onClick={onActivatePage}
+      onClick={() => onActivatePage(pageNumber - 1)}
     >
       <div className="page-number-ribbon">
         <span>
@@ -1135,7 +1142,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
           )}
         </svg>
 
-        {/* Native PDF Detected Text Spans (Acrobat Edit Text Mode) */}
+        {/* Native PDF Detected Text Spans (Edit Text Mode) */}
         {nearby && renderedKey === renderKey && activeTool === 'editText' &&
           detectedSpans
             .filter((sp) => !replacedSpanIds.has(sp.id))
@@ -1234,18 +1241,12 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
           if (ann.kind === 'text' && ann.isExistingEdit) {
             const fsPx = (ann.fontSize || 12) * zoom;
             const preview = previewFonts.get(originalFontName(ann) ?? '');
-            const useOriginal = preview && coversText(preview.face, ann.text ?? '');
+            const useOriginal = preview && !hasBangla(ann.text) && coversText(preview.face, ann.text ?? '');
             const pdfFontStack = useOriginal ? preview.family : getPdfMetricFontStack(ann.fontFamily);
             const ascRatio = getFontAscentRatio(ann.fontFamily);
             // The embedded face already includes weight and slant.
             const weight = useOriginal ? 'normal' : ann.fontWeight || 'normal';
             const style = useOriginal ? 'normal' : ann.fontStyle || 'normal';
-            const fontShorthand = `${style} ${weight} ${fsPx}px ${pdfFontStack}`;
-            const measuredW = measureInlineTextWidthPx(
-              ann.text ?? '',
-              fontShorthand,
-              Math.max(12, fsPx * 0.65)
-            );
             const baseLeftPct = (ann.baselineX ?? ann.x) * 100;
             const baseTopPct = (ann.baselineY ?? ann.y + ann.height * 0.78) * 100;
             const needsFallbackMask = !ann.sourceText || unmatchedEditSet.has(ann.id);
@@ -1277,7 +1278,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                   onPointerDown={(e) => {
                     if (activeTool === 'pan') return;
                     e.stopPropagation();
-                    onActivatePage();
+                    onActivatePage(pageNumber - 1);
                     if (activeTool === 'eraser') {
                       onDeleteAnnotation(ann.id);
                       return;
@@ -1311,9 +1312,20 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                     </div>
                   )}
 
+                  {isEditingThisText && (
+                    // Sizes the input to its text without measuring on every key press.
+                    <span
+                      aria-hidden="true"
+                      className="existing-text-sizer"
+                      style={{ fontFamily: pdfFontStack, fontSize: `${fsPx}px`, fontWeight: weight, fontStyle: style }}
+                    >
+                      {ann.text || ' '}
+                    </span>
+                  )}
                   {isEditingThisText ? (
                     <input
                       ref={editInputRef}
+                      size={1}
                       type="text"
                       autoFocus
                       className="existing-text-input"
@@ -1323,6 +1335,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                         onUpdateAnnotation(ann.id, { text: e.target.value }, false)
                       }
                       onKeyDown={(e) => {
+                        // Bangla input methods use Enter and Escape to finish a word.
+                        if (e.nativeEvent.isComposing) return;
                         if (e.key === 'Enter' || e.key === 'Escape') {
                           e.preventDefault();
                           e.currentTarget.blur();
@@ -1333,8 +1347,6 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                         onUpdateAnnotation(ann.id, {}, true);
                       }}
                       style={{
-                        width: `${Math.ceil(measuredW + Math.max(10, fsPx * 0.45))}px`,
-                        height: `${Math.ceil(fsPx * 1.16)}px`,
                         fontFamily: pdfFontStack,
                         fontSize: `${fsPx}px`,
                         fontWeight: weight,
@@ -1485,9 +1497,19 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
                       className="ann-textarea"
                       value={ann.text || ''}
                       onPointerDown={(e) => e.stopPropagation()}
-                      onChange={(e) =>
-                        onUpdateAnnotation(ann.id, { text: e.target.value }, false)
-                      }
+                      onFocus={(e) => {
+                        if (ann.text === NEW_TEXT) e.currentTarget.select();
+                      }}
+                      onChange={(e) => {
+                        const el = e.currentTarget;
+                        const overflows = el.scrollHeight > el.clientHeight + 1;
+                        onUpdateAnnotation(ann.id, {
+                          text: el.value,
+                          ...(overflows ? {
+                            height: Math.min(1 - ann.y, (el.scrollHeight + 2) / displayHeight),
+                          } : {}),
+                        }, false);
+                      }}
                       onBlur={() => {
                         setEditingTextId(null);
                         onUpdateAnnotation(ann.id, {}, true);
@@ -1746,4 +1768,4 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       </div>
     </div>
   );
-};
+}, samePageProps);

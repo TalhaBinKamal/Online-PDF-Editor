@@ -28,7 +28,7 @@ const WatermarkModalInner: React.FC<WatermarkModalProps> = ({
       <div id="watermark-modal" className="modal-window" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>
-            <Stamp size={18} style={{ color: 'var(--acrobat-red)' }} />
+            <Stamp size={18} style={{ color: 'var(--brand)' }} />
             Document Watermark
           </h2>
           <button type="button" className="icon-btn" onClick={onClose}>
@@ -123,7 +123,7 @@ const WatermarkModalInner: React.FC<WatermarkModalProps> = ({
             <button
               type="button"
               className="btn btn-ghost"
-              style={{ marginRight: 'auto', color: 'var(--acrobat-red)' }}
+              style={{ marginRight: 'auto', color: 'var(--brand)' }}
               onClick={() => {
                 onSave({ ...draft, enabled: false });
                 onClose();
@@ -331,7 +331,7 @@ const HeaderFooterModalInner: React.FC<HeaderFooterModalProps> = ({
             <button
               type="button"
               className="btn btn-ghost"
-              style={{ marginRight: 'auto', color: 'var(--acrobat-red)' }}
+              style={{ marginRight: 'auto', color: 'var(--brand)' }}
               onClick={() => {
                 onSave({ ...draft, enabled: false });
                 onClose();
@@ -546,7 +546,7 @@ export const MergeFilesModal: React.FC<MergeModalProps> = ({
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    <FileText size={15} style={{ color: 'var(--acrobat-red)', flexShrink: 0 }} />
+                    <FileText size={15} style={{ color: 'var(--brand)', flexShrink: 0 }} />
                     <span
                       style={{
                         fontWeight: 500,

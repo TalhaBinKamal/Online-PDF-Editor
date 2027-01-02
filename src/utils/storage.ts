@@ -1,5 +1,6 @@
 import type { RecentDocumentRecord, SavedSignature } from '../types/pdf';
 
+// Keep the original storage names so existing recent files and signatures still load.
 const DB_NAME = 'AcrobatStudioDB';
 const DB_VERSION = 1;
 const RECENT_STORE = 'recentDocuments';
@@ -44,8 +45,15 @@ export async function loadRecentDocuments(): Promise<RecentDocumentRecord[]> {
       req.onsuccess = () => resolve((req.result as RecentDocumentRecord[]) || []);
       req.onerror = () => reject(req.error);
     });
+    records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const old = records.slice(10);
+    if (old.length) {
+      // Files past the tenth never appear in the list, so do not keep loading them.
+      const store = db.transaction(RECENT_STORE, 'readwrite').objectStore(RECENT_STORE);
+      old.forEach(record => store.delete(record.id));
+    }
     db.close();
-    return records.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 10);
+    return records.slice(0, 10);
   } catch {
     return [];
   }

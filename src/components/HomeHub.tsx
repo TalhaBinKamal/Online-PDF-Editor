@@ -163,7 +163,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
   ];
 
   return (
-    <main className="home-hub" id="acrobat-home-hub">
+    <main className="home-hub" id="home-hub">
       <div className="home-container">
         {/* Drag-and-Drop Hero Upload Zone */}
         <section
@@ -179,7 +179,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
           <div className="hero-copy">
             <div className="hero-eyebrow">
               <Sparkles size={14} />
-              Adobe Acrobat Web Workspace • 100% Client-Side Privacy
+              Edits stay in your browser • বাংলা and English
             </div>
             <h1>Edit, sign, annotate, and organize PDFs right in your browser</h1>
             <p>
@@ -234,10 +234,10 @@ export const HomeHub: React.FC<HomeHubProps> = ({
           </div>
         </section>
 
-        {/* All Acrobat Quick Tools */}
+        {/* All Quick Tools */}
         <section aria-labelledby="all-tools-heading">
           <div className="section-header-row">
-            <h2 id="all-tools-heading">Acrobat All Tools</h2>
+            <h2 id="all-tools-heading">All Tools</h2>
             <span>
               {hasActiveDoc
                 ? 'Click any tool to jump directly into your active document'
@@ -287,7 +287,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                 >
                   Try Sample Agreement PDF
                 </strong>{' '}
-                to test every Acrobat tool immediately.
+                to test every tool immediately.
               </div>
             ) : (
               <table className="recent-table">
